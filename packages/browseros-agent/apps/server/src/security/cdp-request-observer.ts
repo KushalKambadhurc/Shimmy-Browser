@@ -9,7 +9,7 @@ export type ObservedTargetType =
   | 'service_worker'
   | 'other'
 
-export type AttributionConfidence = 'confirmed' | 'likely' | 'unknown'
+export type AttributionConfidence = 'likely' | 'unknown'
 
 export interface RedactedRequestRecord {
   requestId: string
@@ -54,7 +54,6 @@ export interface UncapturableTargetRecord {
 
 export interface ObserverReport {
   totalRequests: number
-  confirmedRequests: number
   likelyRequests: number
   unknownRequests: number
   webSocketConnections: number
@@ -88,6 +87,8 @@ interface ActiveAction {
 
 const OPAQUE_TOKEN_SEGMENT = /^[A-Za-z0-9\-._~+/=]{20,}$/
 const JWT_SEGMENT = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/
+const UUID_SEGMENT =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function redactPathSegments(pathname: string): string {
   return pathname
@@ -97,6 +98,7 @@ function redactPathSegments(pathname: string): string {
       if (
         seg.includes('@') ||
         JWT_SEGMENT.test(seg) ||
+        UUID_SEGMENT.test(seg) ||
         OPAQUE_TOKEN_SEGMENT.test(seg)
       ) {
         return '[REDACTED_SEGMENT]'
@@ -166,7 +168,6 @@ export class CdpRequestObserver {
   private readonly webSocketSends: WebSocketSendRecord[] = []
   private readonly uncapturableTargets: UncapturableTargetRecord[] = []
   private readonly actions: ActiveAction[] = []
-  private readonly confirmedRequestIds = new Set<string>()
   private readonly postActionWindowMs: number
 
   constructor(options: { postActionWindowMs?: number } = {}) {
@@ -276,17 +277,9 @@ export class CdpRequestObserver {
       const now = Date.now()
       const matchedAction = this.findMatchingAction(now)
 
-      const attributionConfidence = this.computeAttributionConfidence(
-        requestId,
-        matchedAction,
-        initiator,
-        resourceType,
-        Boolean(redirectResponse),
-      )
-
-      if (attributionConfidence === 'confirmed' && requestId) {
-        this.confirmedRequestIds.add(requestId)
-      }
+      const attributionConfidence: AttributionConfidence = matchedAction
+        ? 'likely'
+        : 'unknown'
 
       this.requests.push({
         requestId,
@@ -324,13 +317,9 @@ export class CdpRequestObserver {
         | undefined
       const now = Date.now()
       const matchedAction = this.findMatchingAction(now)
-      const attributionConfidence = this.computeAttributionConfidence(
-        requestId,
-        matchedAction,
-        initiator,
-        'WebSocket',
-        false,
-      )
+      const attributionConfidence: AttributionConfidence = matchedAction
+        ? 'likely'
+        : 'unknown'
 
       this.requests.push({
         requestId,
@@ -380,36 +369,6 @@ export class CdpRequestObserver {
     })
   }
 
-  private computeAttributionConfidence(
-    requestId: string,
-    matchedAction: ActiveAction | undefined,
-    initiator:
-      | { type?: string; stack?: { callFrames?: unknown[] }; url?: string }
-      | undefined,
-    resourceType: string | undefined,
-    isRedirect: boolean,
-  ): AttributionConfidence {
-    if (!matchedAction) {
-      return 'unknown'
-    }
-    if (isRedirect && this.confirmedRequestIds.has(requestId)) {
-      return 'confirmed'
-    }
-    const initType = initiator?.type
-    if (initType === 'other' && resourceType === 'Document') {
-      return 'confirmed'
-    }
-    if (
-      initType === 'script' &&
-      Array.isArray(initiator?.stack?.callFrames) &&
-      initiator.stack.callFrames.length > 0
-    ) {
-      return 'confirmed'
-    }
-    // Inside action window without a direct script/navigation initiator link
-    return 'likely'
-  }
-
   private findMatchingAction(timestamp: number): ActiveAction | undefined {
     for (let i = this.actions.length - 1; i >= 0; i--) {
       const action = this.actions[i]
@@ -425,9 +384,6 @@ export class CdpRequestObserver {
   }
 
   getReport(): ObserverReport {
-    const confirmedRequests = this.requests.filter(
-      (r) => r.attributionConfidence === 'confirmed',
-    ).length
     const likelyRequests = this.requests.filter(
       (r) => r.attributionConfidence === 'likely',
     ).length
@@ -437,7 +393,6 @@ export class CdpRequestObserver {
 
     return {
       totalRequests: this.requests.length,
-      confirmedRequests,
       likelyRequests,
       unknownRequests,
       webSocketConnections: this.requests.filter((r) => r.isWebSocket).length,

@@ -128,8 +128,8 @@ describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
 
     const report = observer.getReport()
     expect(report.totalRequests).toBe(4)
-    expect(report.confirmedRequests).toBe(2)
-    expect(report.likelyRequests).toBe(2)
+    expect(report.likelyRequests).toBe(4)
+    expect(report.unknownRequests).toBe(0)
     expect(report.redirectsObserved).toBe(1)
     expect(report.webSocketConnections).toBe(1)
     expect(report.webSocketSendEvents).toBe(1)

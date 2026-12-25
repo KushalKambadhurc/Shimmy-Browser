@@ -7,9 +7,12 @@ import {
   CdpRequestObserver,
   type CdpRootLike,
   type CdpSessionLike,
+  withRequestObserver,
 } from './cdp-request-observer'
 
 const CHROME_PATH =
+  process.env.BROWSEROS_CHROME_PATH ??
+  process.env.CHROME_PATH ??
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
 
 class RawCdpClient implements CdpRootLike {
@@ -199,35 +202,47 @@ describe('Phase 1 E2E: Real Chromium + Local Server', () => {
       // Wait for page, iframe, and background timer to settle
       await new Promise((r) => setTimeout(r, 1200))
 
-      // Trigger click action
-      observer.beginAction('act-click', 'click_button')
-      const targets = (await cdp.send('Target.getTargets')) as {
-        targetInfos: Array<{ targetId: string; type: string }>
-      }
-      const pageTarget = targets.targetInfos.find(
-        (t) => t.targetId === targetId,
+      // Trigger click action through the real tool wrapper (withRequestObserver)
+      const wrappedTools = withRequestObserver(
+        {
+          click_button: {
+            description: 'Click button',
+            inputSchema: {} as never,
+            execute: async () => {
+              const { sessionId } = (await cdp.send('Target.attachToTarget', {
+                targetId,
+                flatten: true,
+              })) as { sessionId: string }
+
+              await cdp.session(sessionId).send('Runtime.evaluate', {
+                expression: `
+                  setTimeout(() => fetch('/api/from-timer-during-action?t=1'), 10);
+                  document.getElementById('btn').click();
+                `,
+                userGesture: true,
+              })
+              await new Promise((r) => setTimeout(r, 1000))
+              return 'clicked'
+            },
+          },
+        },
+        observer,
       )
-      expect(pageTarget).toBeDefined()
 
-      const { sessionId } = (await cdp.send('Target.attachToTarget', {
-        targetId,
-        flatten: true,
-      })) as { sessionId: string }
-
-      await cdp.session(sessionId).send('Runtime.evaluate', {
-        expression: `document.getElementById('btn').click()`,
-        userGesture: true,
-      })
-
-      await new Promise((r) => setTimeout(r, 1000))
-      observer.endAction('act-click')
+      await wrappedTools.click_button.execute!({}, {} as never)
 
       const report = observer.getReport()
       const urls = report.requests.map((r) => r.redactedUrl)
+      const timerReq = report.requests.find((r) =>
+        r.redactedUrl.includes('/api/from-timer-during-action'),
+      )
 
       expect(urls.some((u) => u.includes('/api/from-click'))).toBe(true)
       expect(urls.some((u) => u.includes('/api/from-iframe'))).toBe(true)
       expect(urls.some((u) => u.includes('/api/from-worker'))).toBe(true)
+      expect(urls.some((u) => u.includes('/api/from-popup'))).toBe(true)
+      expect(timerReq).toBeDefined()
+      expect((timerReq?.attributionConfidence as string) !== 'confirmed').toBe(true)
       expect(report.webSocketConnections).toBeGreaterThanOrEqual(1)
       expect(report.webSocketSendEvents).toBeGreaterThanOrEqual(1)
       expect(JSON.stringify(report)).not.toContain('TOP_SECRET_WS_PAYLOAD')
