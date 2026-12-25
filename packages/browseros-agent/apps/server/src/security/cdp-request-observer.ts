@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto'
+import type { ToolSet } from 'ai'
+
 export type ObservedTargetType =
   | 'page'
   | 'iframe'
@@ -6,6 +9,8 @@ export type ObservedTargetType =
   | 'service_worker'
   | 'other'
 
+export type AttributionConfidence = 'confirmed' | 'likely' | 'unknown'
+
 export interface RedactedRequestRecord {
   requestId: string
   sessionId: string
@@ -13,17 +18,31 @@ export interface RedactedRequestRecord {
   targetType: ObservedTargetType
   frameId?: string
   method: string
-  /** Origin + pathname only; query values and fragments are redacted */
+  /** Origin + redacted pathname + redacted query keys; no fragments, no secret values */
   redactedUrl: string
   resourceType?: string
+  initiatorType?: string
   timestamp: number
   isWebSocket: boolean
   isRedirect: boolean
   redirectFromUrl?: string
   actionId?: string
   toolName?: string
-  tracedToAction: boolean
+  attributionConfidence: AttributionConfidence
   untracedReason?: string
+}
+
+export interface WebSocketSendRecord {
+  requestId: string
+  sessionId: string
+  targetId: string
+  targetType: ObservedTargetType
+  timestamp: number
+  opcode: number
+  payloadLength: number
+  actionId?: string
+  toolName?: string
+  attributionConfidence: AttributionConfidence
 }
 
 export interface UncapturableTargetRecord {
@@ -35,12 +54,15 @@ export interface UncapturableTargetRecord {
 
 export interface ObserverReport {
   totalRequests: number
-  tracedRequests: number
-  untracedRequests: number
+  confirmedRequests: number
+  likelyRequests: number
+  unknownRequests: number
   webSocketConnections: number
+  webSocketSendEvents: number
   redirectsObserved: number
   uncapturableTargets: UncapturableTargetRecord[]
   requests: RedactedRequestRecord[]
+  webSocketSends: WebSocketSendRecord[]
   knownBlindSpots: string[]
 }
 
@@ -64,19 +86,55 @@ interface ActiveAction {
   endedAt?: number
 }
 
+const OPAQUE_TOKEN_SEGMENT = /^[A-Za-z0-9\-._~+/=]{20,}$/
+const JWT_SEGMENT = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/
+
+function redactPathSegments(pathname: string): string {
+  return pathname
+    .split('/')
+    .map((seg) => {
+      if (!seg) return seg
+      if (
+        seg.includes('@') ||
+        JWT_SEGMENT.test(seg) ||
+        OPAQUE_TOKEN_SEGMENT.test(seg)
+      ) {
+        return '[REDACTED_SEGMENT]'
+      }
+      return seg
+    })
+    .join('/')
+}
+
 /**
- * Redacts query parameter values and URL fragments so secrets in URLs are never logged.
+ * Redacts query parameter values, fragments, data:/blob: payloads,
+ * and secret-like path segments so secrets in URLs are never logged.
  */
 export function redactUrlForLog(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (/^data:/i.test(trimmed)) {
+    const mimeMatch = trimmed.match(/^data:([^;,]+)/i)
+    const mime = mimeMatch ? mimeMatch[1] : 'opaque'
+    return `data:${mime};[REDACTED]`
+  }
+  if (/^blob:/i.test(trimmed)) {
+    try {
+      const inner = new URL(trimmed.slice(5))
+      return `blob:${inner.origin}/[REDACTED]`
+    } catch {
+      return 'blob:[REDACTED]'
+    }
+  }
+
   try {
-    const parsed = new URL(rawUrl)
+    const parsed = new URL(trimmed)
+    const redactedPath = redactPathSegments(parsed.pathname)
     const keys = Array.from(parsed.searchParams.keys())
     const querySummary =
       keys.length > 0 ? `?${keys.map((k) => `${k}=[REDACTED]`).join('&')}` : ''
-    return `${parsed.origin}${parsed.pathname}${querySummary}`
+    return `${parsed.origin}${redactedPath}${querySummary}`
   } catch {
-    // Non-standard or relative URL: strip everything after ? or #
-    return rawUrl.split(/[?#]/)[0]
+    return redactPathSegments(trimmed.split(/[?#]/)[0])
   }
 }
 
@@ -95,9 +153,9 @@ function normalizeTargetType(rawType?: string): ObservedTargetType {
 
 /**
  * Phase 1: Observe-only CDP request recorder.
- * Attaches to pages, iframes, and workers via Target.setAutoAttach,
- * records Network.requestWillBeSent and Network.webSocketCreated,
- * correlates them to agent actions, and blocks nothing.
+ * Recursively attaches to pages, iframes, and workers via Target.setAutoAttach,
+ * records Network.requestWillBeSent and Network.webSocketFrameSent,
+ * attributes requests using CDP initiator data + action windows, and blocks nothing.
  */
 export class CdpRequestObserver {
   private readonly attachedSessions = new Map<
@@ -105,8 +163,10 @@ export class CdpRequestObserver {
     { targetId: string; targetType: ObservedTargetType }
   >()
   private readonly requests: RedactedRequestRecord[] = []
+  private readonly webSocketSends: WebSocketSendRecord[] = []
   private readonly uncapturableTargets: UncapturableTargetRecord[] = []
   private readonly actions: ActiveAction[] = []
+  private readonly confirmedRequestIds = new Set<string>()
   private readonly postActionWindowMs: number
 
   constructor(options: { postActionWindowMs?: number } = {}) {
@@ -114,15 +174,29 @@ export class CdpRequestObserver {
   }
 
   /**
-   * Attach to the root CDP connection and auto-attach to all pages, frames, and workers.
+   * Attach to the root CDP connection and recursively auto-attach to all
+   * pages, frames, popups, and workers.
    */
   async start(root: CdpRootLike): Promise<void> {
-    root.on('Target.attachedToTarget', (params) => {
+    this.listenForTargetAttach(root, root)
+    await root.send('Target.setAutoAttach', {
+      autoAttach: true,
+      waitForDebuggerOnStart: false,
+      flatten: true,
+    })
+  }
+
+  private listenForTargetAttach(
+    emitter: CdpSessionLike,
+    root: CdpRootLike,
+  ): void {
+    emitter.on('Target.attachedToTarget', (params) => {
       const sessionId = params.sessionId as string | undefined
       const targetInfo = params.targetInfo as
         | { targetId?: string; type?: string }
         | undefined
       if (!sessionId || !targetInfo?.targetId) return
+      if (this.attachedSessions.has(sessionId)) return
 
       const targetType = normalizeTargetType(targetInfo.type)
       this.attachedSessions.set(sessionId, {
@@ -132,6 +206,19 @@ export class CdpRequestObserver {
 
       const session = root.session(sessionId)
       this.wireSessionEvents(session, sessionId, targetInfo.targetId, targetType)
+
+      // Recursively auto-attach to nested iframes/workers inside this target
+      this.listenForTargetAttach(session, root)
+      void session
+        .send('Target.setAutoAttach', {
+          autoAttach: true,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+        })
+        .catch(() => {
+          // Some targets (e.g. dedicated workers) do not support Target.setAutoAttach
+        })
+
       void session.send('Network.enable', {}).catch((err: unknown) => {
         this.uncapturableTargets.push({
           targetId: targetInfo.targetId!,
@@ -143,17 +230,11 @@ export class CdpRequestObserver {
       })
     })
 
-    root.on('Target.detachedFromTarget', (params) => {
+    emitter.on('Target.detachedFromTarget', (params) => {
       const sessionId = params.sessionId as string | undefined
       if (sessionId) {
         this.attachedSessions.delete(sessionId)
       }
-    })
-
-    await root.send('Target.setAutoAttach', {
-      autoAttach: true,
-      waitForDebuggerOnStart: false,
-      flatten: true,
     })
   }
 
@@ -184,21 +265,39 @@ export class CdpRequestObserver {
         | undefined
       if (!request?.url) return
 
+      const requestId = String(params.requestId ?? '')
       const redirectResponse = params.redirectResponse as
         | { url?: string }
         | undefined
+      const initiator = params.initiator as
+        | { type?: string; stack?: { callFrames?: unknown[] }; url?: string }
+        | undefined
+      const resourceType = params.type ? String(params.type) : undefined
       const now = Date.now()
       const matchedAction = this.findMatchingAction(now)
 
+      const attributionConfidence = this.computeAttributionConfidence(
+        requestId,
+        matchedAction,
+        initiator,
+        resourceType,
+        Boolean(redirectResponse),
+      )
+
+      if (attributionConfidence === 'confirmed' && requestId) {
+        this.confirmedRequestIds.add(requestId)
+      }
+
       this.requests.push({
-        requestId: String(params.requestId ?? ''),
+        requestId,
         sessionId,
         targetId,
         targetType,
         frameId: params.frameId ? String(params.frameId) : undefined,
         method: request.method ?? 'GET',
         redactedUrl: redactUrlForLog(request.url),
-        resourceType: params.type ? String(params.type) : undefined,
+        resourceType,
+        initiatorType: initiator?.type,
         timestamp: now,
         isWebSocket: false,
         isRedirect: Boolean(redirectResponse),
@@ -207,10 +306,11 @@ export class CdpRequestObserver {
           : undefined,
         actionId: matchedAction?.actionId,
         toolName: matchedAction?.toolName,
-        tracedToAction: Boolean(matchedAction),
-        untracedReason: matchedAction
-          ? undefined
-          : 'Outside active/recent agent action window (e.g. background timer or service worker sync)',
+        attributionConfidence,
+        untracedReason:
+          attributionConfidence === 'unknown'
+            ? 'Outside active/recent agent action window'
+            : undefined,
       })
     })
 
@@ -218,28 +318,96 @@ export class CdpRequestObserver {
       const url = params.url as string | undefined
       if (!url) return
 
+      const requestId = String(params.requestId ?? '')
+      const initiator = params.initiator as
+        | { type?: string; stack?: { callFrames?: unknown[] } }
+        | undefined
       const now = Date.now()
       const matchedAction = this.findMatchingAction(now)
+      const attributionConfidence = this.computeAttributionConfidence(
+        requestId,
+        matchedAction,
+        initiator,
+        'WebSocket',
+        false,
+      )
 
       this.requests.push({
-        requestId: String(params.requestId ?? ''),
+        requestId,
         sessionId,
         targetId,
         targetType,
         method: 'WEBSOCKET',
         redactedUrl: redactUrlForLog(url),
         resourceType: 'WebSocket',
+        initiatorType: initiator?.type,
         timestamp: now,
         isWebSocket: true,
         isRedirect: false,
         actionId: matchedAction?.actionId,
         toolName: matchedAction?.toolName,
-        tracedToAction: Boolean(matchedAction),
-        untracedReason: matchedAction
-          ? undefined
-          : 'WebSocket opened outside active/recent agent action window',
+        attributionConfidence,
+        untracedReason:
+          attributionConfidence === 'unknown'
+            ? 'WebSocket opened outside active/recent agent action window'
+            : undefined,
       })
     })
+
+    session.on('Network.webSocketFrameSent', (params) => {
+      const response = params.response as
+        | { opcode?: number; payloadData?: string }
+        | undefined
+      const now = Date.now()
+      const matchedAction = this.findMatchingAction(now)
+
+      // Never log payloadData; only record metadata and length
+      this.webSocketSends.push({
+        requestId: String(params.requestId ?? ''),
+        sessionId,
+        targetId,
+        targetType,
+        timestamp: now,
+        opcode: typeof response?.opcode === 'number' ? response.opcode : 1,
+        payloadLength:
+          typeof response?.payloadData === 'string'
+            ? response.payloadData.length
+            : 0,
+        actionId: matchedAction?.actionId,
+        toolName: matchedAction?.toolName,
+        attributionConfidence: matchedAction ? 'likely' : 'unknown',
+      })
+    })
+  }
+
+  private computeAttributionConfidence(
+    requestId: string,
+    matchedAction: ActiveAction | undefined,
+    initiator:
+      | { type?: string; stack?: { callFrames?: unknown[] }; url?: string }
+      | undefined,
+    resourceType: string | undefined,
+    isRedirect: boolean,
+  ): AttributionConfidence {
+    if (!matchedAction) {
+      return 'unknown'
+    }
+    if (isRedirect && this.confirmedRequestIds.has(requestId)) {
+      return 'confirmed'
+    }
+    const initType = initiator?.type
+    if (initType === 'other' && resourceType === 'Document') {
+      return 'confirmed'
+    }
+    if (
+      initType === 'script' &&
+      Array.isArray(initiator?.stack?.callFrames) &&
+      initiator.stack.callFrames.length > 0
+    ) {
+      return 'confirmed'
+    }
+    // Inside action window without a direct script/navigation initiator link
+    return 'likely'
   }
 
   private findMatchingAction(timestamp: number): ActiveAction | undefined {
@@ -257,24 +425,64 @@ export class CdpRequestObserver {
   }
 
   getReport(): ObserverReport {
-    const tracedRequests = this.requests.filter((r) => r.tracedToAction).length
-    const webSocketConnections = this.requests.filter((r) => r.isWebSocket).length
-    const redirectsObserved = this.requests.filter((r) => r.isRedirect).length
+    const confirmedRequests = this.requests.filter(
+      (r) => r.attributionConfidence === 'confirmed',
+    ).length
+    const likelyRequests = this.requests.filter(
+      (r) => r.attributionConfidence === 'likely',
+    ).length
+    const unknownRequests = this.requests.filter(
+      (r) => r.attributionConfidence === 'unknown',
+    ).length
 
     return {
       totalRequests: this.requests.length,
-      tracedRequests,
-      untracedRequests: this.requests.length - tracedRequests,
-      webSocketConnections,
-      redirectsObserved,
+      confirmedRequests,
+      likelyRequests,
+      unknownRequests,
+      webSocketConnections: this.requests.filter((r) => r.isWebSocket).length,
+      webSocketSendEvents: this.webSocketSends.length,
+      redirectsObserved: this.requests.filter((r) => r.isRedirect).length,
       uncapturableTargets: [...this.uncapturableTargets],
       requests: [...this.requests],
+      webSocketSends: [...this.webSocketSends],
       knownBlindSpots: [
-        'WebSocket frames (webSocketFrameSent/Received) after handshake are not HTTP requests and cannot be traced to individual DOM actions.',
+        'Because waitForDebuggerOnStart is false (observe-only), very early requests fired synchronously by a new popup before Network.enable completes can be missed.',
+        'WebSocket send events are recorded with payloadLength and opcode only (no contents); attributing individual frames to a specific DOM cause is timing-only (likely/unknown).',
         'Server-initiated 3xx redirects are only observed once the redirect fires; the destination is unknown beforehand.',
-        'Requests triggered by background timers or service workers outside the post-action window are marked untraced.',
+        'Background timers firing during an action window can be labeled likely (timing only) if they share the window without a distinct initiator.',
         'Restricted targets (e.g. chrome:// or closed targets) where Network.enable fails are recorded in uncapturableTargets.',
       ],
     }
   }
+}
+
+/**
+ * Observe-only wrapper for AI SDK ToolSet: calls beginAction/endAction around
+ * every real agent tool execution without altering or blocking execution.
+ */
+export function withRequestObserver(
+  tools: ToolSet,
+  observer?: CdpRequestObserver,
+): ToolSet {
+  if (!observer) return tools
+  const wrapped: ToolSet = {}
+  for (const [name, t] of Object.entries(tools)) {
+    const originalExecute = t.execute
+    wrapped[name] = {
+      ...t,
+      execute: originalExecute
+        ? async (...args: Parameters<NonNullable<typeof originalExecute>>) => {
+            const actionId = randomUUID()
+            observer.beginAction(actionId, name)
+            try {
+              return await originalExecute(...args)
+            } finally {
+              observer.endAction(actionId)
+            }
+          }
+        : undefined,
+    }
+  }
+  return wrapped
 }

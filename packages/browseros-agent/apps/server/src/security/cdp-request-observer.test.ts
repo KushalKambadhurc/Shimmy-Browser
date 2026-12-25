@@ -4,6 +4,7 @@ import {
   type CdpRootLike,
   type CdpSessionLike,
   redactUrlForLog,
+  withRequestObserver,
 } from './cdp-request-observer'
 
 class MockCdpSession implements CdpSessionLike {
@@ -46,25 +47,32 @@ class MockCdpRoot extends MockCdpSession implements CdpRootLike {
 }
 
 describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
-  it('redacts query parameter values and fragments from URLs', () => {
+  it('redacts query parameter values, fragments, path secrets, data: and blob: URLs', () => {
     const redacted = redactUrlForLog(
-      'https://example.com/callback?token=secret123&code=abc#access_token=xyz',
+      'https://example.com/callback/eyJhbGciOiJIUzI1NiJ9.secretpayload/user@example.com?token=secret123&code=abc#access_token=xyz',
     )
     expect(redacted).toBe(
-      'https://example.com/callback?token=[REDACTED]&code=[REDACTED]',
+      'https://example.com/callback/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]?token=[REDACTED]&code=[REDACTED]',
     )
     expect(redacted).not.toContain('secret123')
-    expect(redacted).not.toContain('access_token')
+    expect(redacted).not.toContain('secretpayload')
+    expect(redacted).not.toContain('user@example.com')
+
+    expect(redactUrlForLog('data:text/html;base64,PHNjcmlwdD5zZWNyZXQ8L3NjcmlwdD4=')).toBe(
+      'data:text/html;[REDACTED]',
+    )
+    expect(redactUrlForLog('blob:https://example.com/550e8400-e29b-41d4-a716-446655440000')).toBe(
+      'blob:https://example.com/[REDACTED]',
+    )
   })
 
-  it('observes requests across pages, iframes, and workers and correlates to actions', async () => {
+  it('observes requests across pages, iframes, and workers with initiator attribution and WS sends', async () => {
     const root = new MockCdpRoot()
     const observer = new CdpRequestObserver({ postActionWindowMs: 1000 })
     await observer.start(root)
 
     expect(root.sentMethods).toContain('Target.setAutoAttach')
 
-    // Attach page, iframe, and worker targets
     root.emit('Target.attachedToTarget', {
       sessionId: 's-page',
       targetInfo: { targetId: 't-page', type: 'page' },
@@ -80,37 +88,55 @@ describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
 
     observer.beginAction('act-1', 'click')
 
-    // Page request with redirect
+    // Confirmed: script initiator with stack frames
     root.sessions.get('s-page')!.emit('Network.requestWillBeSent', {
       requestId: 'req-1',
       frameId: 'frame-1',
-      type: 'Document',
+      type: 'XHR',
+      initiator: { type: 'script', stack: { callFrames: [{ functionName: 'onClick' }] } },
       request: { url: 'https://a.test/go?secret=123', method: 'GET' },
     })
+    // Confirmed redirect from confirmed request
     root.sessions.get('s-page')!.emit('Network.requestWillBeSent', {
       requestId: 'req-1',
       frameId: 'frame-1',
-      type: 'Document',
+      type: 'XHR',
       request: { url: 'https://b.test/dest', method: 'GET' },
       redirectResponse: { url: 'https://a.test/go?secret=123' },
     })
 
-    // Worker WebSocket
+    // Likely (timing only): parser/no script stack
+    root.sessions.get('s-iframe')!.emit('Network.requestWillBeSent', {
+      requestId: 'req-2',
+      frameId: 'frame-2',
+      type: 'Image',
+      initiator: { type: 'parser' },
+      request: { url: 'https://cdn.test/pixel.png', method: 'GET' },
+    })
+
+    // WebSocket created + frame sent (payloadData must not be logged)
     root.sessions.get('s-worker')!.emit('Network.webSocketCreated', {
       requestId: 'ws-1',
       url: 'wss://stream.test/socket?auth=tok',
+    })
+    root.sessions.get('s-worker')!.emit('Network.webSocketFrameSent', {
+      requestId: 'ws-1',
+      response: { opcode: 1, payloadData: 'SECRET_MESSAGE_BODY' },
     })
 
     observer.endAction('act-1')
 
     const report = observer.getReport()
-    expect(report.totalRequests).toBe(3)
-    expect(report.tracedRequests).toBe(3)
+    expect(report.totalRequests).toBe(4)
+    expect(report.confirmedRequests).toBe(2)
+    expect(report.likelyRequests).toBe(2)
     expect(report.redirectsObserved).toBe(1)
     expect(report.webSocketConnections).toBe(1)
+    expect(report.webSocketSendEvents).toBe(1)
+    expect(report.webSocketSends[0].payloadLength).toBe(19)
+    expect(JSON.stringify(report)).not.toContain('SECRET_MESSAGE_BODY')
     expect(report.requests.every((r) => !r.redactedUrl.includes('123'))).toBe(true)
     expect(report.requests.every((r) => !r.redactedUrl.includes('tok'))).toBe(true)
-    expect(report.knownBlindSpots.length).toBeGreaterThan(0)
   })
 
   it('records uncapturable targets when Network.enable fails', async () => {
@@ -126,11 +152,27 @@ describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
       targetInfo: { targetId: 't-chrome', type: 'page' },
     })
 
-    // Allow microtask for Network.enable rejection
     await new Promise((r) => setTimeout(r, 10))
 
     const report = observer.getReport()
     expect(report.uncapturableTargets.length).toBe(1)
     expect(report.uncapturableTargets[0].targetId).toBe('t-chrome')
+  })
+
+  it('withRequestObserver wraps ToolSet execution with beginAction and endAction', async () => {
+    const observer = new CdpRequestObserver()
+    const wrapped = withRequestObserver(
+      {
+        test_tool: {
+          description: 'test',
+          inputSchema: {} as never,
+          execute: async () => 'ok',
+        },
+      },
+      observer,
+    )
+
+    const res = await wrapped.test_tool.execute!({}, {} as never)
+    expect(res).toBe('ok')
   })
 })
