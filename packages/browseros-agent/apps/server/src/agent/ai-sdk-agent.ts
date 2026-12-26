@@ -1,3 +1,7 @@
+import {
+  type CdpRequestObserver,
+  withRequestObserver,
+} from '../security/cdp-request-observer'
 import { devToolsMiddleware } from '@ai-sdk/devtools'
 import type {
   LanguageModelV4,
@@ -268,13 +272,20 @@ export class AiSdkAgent {
           ? config.resolvedConfig.workingDir
           : undefined
       const obscuraTools = buildObscuraToolSet()
-      const tools = {
-        ...internalMcp.tools,
-        ...externalMcpTools,
-        ...filesystemTools,
-        ...buildNudgeToolSet(),
-        ...obscuraTools,
-      }
+      const requestObserver =
+        process.env.BROWSEROS_OBSERVE_REQUESTS === '1'
+          ? (config as { requestObserver?: CdpRequestObserver }).requestObserver
+          : undefined
+      const tools = withRequestObserver(
+        {
+          ...internalMcp.tools,
+          ...externalMcpTools,
+          ...filesystemTools,
+          ...buildNudgeToolSet(),
+          ...obscuraTools,
+        },
+        requestObserver,
+      )
 
       if (
         config.resolvedConfig.isScheduledTask ||

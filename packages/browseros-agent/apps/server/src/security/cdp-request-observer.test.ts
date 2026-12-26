@@ -47,16 +47,18 @@ class MockCdpRoot extends MockCdpSession implements CdpRootLike {
 }
 
 describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
-  it('redacts query parameter values, fragments, path secrets, data: and blob: URLs', () => {
+  it('redacts query parameter values, fragments, path secrets, short reset codes, data: and blob: URLs while preserving readable routes', () => {
     const redacted = redactUrlForLog(
-      'https://example.com/callback/eyJhbGciOiJIUzI1NiJ9.secretpayload/user@example.com?token=secret123&code=abc#access_token=xyz',
+      'https://example.com/products/wireless-noise-cancelling-headphones/eyJhbGciOiJIUzI1NiJ9.secretpayload/user@example.com/reset/482910/AbC123XyZ9?token=secret123&code=abc#access_token=xyz',
     )
     expect(redacted).toBe(
-      'https://example.com/callback/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]?token=[REDACTED]&code=[REDACTED]',
+      'https://example.com/products/wireless-noise-cancelling-headphones/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]/reset/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]?token=[REDACTED]&code=[REDACTED]',
     )
     expect(redacted).not.toContain('secret123')
     expect(redacted).not.toContain('secretpayload')
     expect(redacted).not.toContain('user@example.com')
+    expect(redacted).not.toContain('482910')
+    expect(redacted).not.toContain('AbC123XyZ9')
 
     expect(redactUrlForLog('data:text/html;base64,PHNjcmlwdD5zZWNyZXQ8L3NjcmlwdD4=')).toBe(
       'data:text/html;[REDACTED]',
@@ -174,5 +176,23 @@ describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
 
     const res = await wrapped.test_tool.execute!({}, {} as never)
     expect(res).toBe('ok')
+  })
+
+  it('calls Runtime.runIfWaitingForDebugger after Network.enable so popups are not paused', async () => {
+    const root = new MockCdpRoot()
+    const observer = new CdpRequestObserver()
+    await observer.start(root)
+
+    root.emit('Target.attachedToTarget', {
+      sessionId: 's-popup',
+      targetInfo: { targetId: 't-popup', type: 'page' },
+    })
+
+    await new Promise((r) => setTimeout(r, 10))
+    const popupSession = root.session('s-popup') as MockCdpSession
+    expect(popupSession.sentMethods).toContain('Network.enable')
+    expect(popupSession.sentMethods).toContain(
+      'Runtime.runIfWaitingForDebugger',
+    )
   })
 })

@@ -85,10 +85,13 @@ interface ActiveAction {
   endedAt?: number
 }
 
-const OPAQUE_TOKEN_SEGMENT = /^[A-Za-z0-9\-._~+/=]{20,}$/
 const JWT_SEGMENT = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/
 const UUID_SEGMENT =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const HEX_TOKEN_SEGMENT = /^[0-9a-f]{16,}$/i
+const MIXED_TOKEN_SEGMENT =
+  /^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)[A-Za-z0-9\-._~+/=]{8,}$/
+const SHORT_RESET_CODE_SEGMENT = /^\d{4,10}$/
 
 function redactPathSegments(pathname: string): string {
   return pathname
@@ -99,7 +102,9 @@ function redactPathSegments(pathname: string): string {
         seg.includes('@') ||
         JWT_SEGMENT.test(seg) ||
         UUID_SEGMENT.test(seg) ||
-        OPAQUE_TOKEN_SEGMENT.test(seg)
+        HEX_TOKEN_SEGMENT.test(seg) ||
+        MIXED_TOKEN_SEGMENT.test(seg) ||
+        SHORT_RESET_CODE_SEGMENT.test(seg)
       ) {
         return '[REDACTED_SEGMENT]'
       }
@@ -182,7 +187,7 @@ export class CdpRequestObserver {
     this.listenForTargetAttach(root, root)
     await root.send('Target.setAutoAttach', {
       autoAttach: true,
-      waitForDebuggerOnStart: false,
+      waitForDebuggerOnStart: true,
       flatten: true,
     })
   }
@@ -208,12 +213,12 @@ export class CdpRequestObserver {
       const session = root.session(sessionId)
       this.wireSessionEvents(session, sessionId, targetInfo.targetId, targetType)
 
-      // Recursively auto-attach to nested iframes/workers inside this target
+      // Recursively auto-attach, enable Network, and resume back to back without awaiting
       this.listenForTargetAttach(session, root)
       void session
         .send('Target.setAutoAttach', {
           autoAttach: true,
-          waitForDebuggerOnStart: false,
+          waitForDebuggerOnStart: true,
           flatten: true,
         })
         .catch(() => {
@@ -229,6 +234,8 @@ export class CdpRequestObserver {
           timestamp: Date.now(),
         })
       })
+
+      void session.send('Runtime.runIfWaitingForDebugger', {}).catch(() => {})
     })
 
     emitter.on('Target.detachedFromTarget', (params) => {
@@ -402,7 +409,7 @@ export class CdpRequestObserver {
       requests: [...this.requests],
       webSocketSends: [...this.webSocketSends],
       knownBlindSpots: [
-        'Because waitForDebuggerOnStart is false (observe-only), very early requests fired synchronously by a new popup before Network.enable completes can be missed.',
+        'New targets are briefly paused (waitForDebuggerOnStart: true) until Network.enable completes and Runtime.runIfWaitingForDebugger resumes them.',
         'WebSocket send events are recorded with payloadLength and opcode only (no contents); attributing individual frames to a specific DOM cause is timing-only (likely/unknown).',
         'Server-initiated 3xx redirects are only observed once the redirect fires; the destination is unknown beforehand.',
         'Background timers firing during an action window can be labeled likely (timing only) if they share the window without a distinct initiator.',

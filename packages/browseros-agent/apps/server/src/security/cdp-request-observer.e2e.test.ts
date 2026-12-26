@@ -10,6 +10,8 @@ import {
   withRequestObserver,
 } from './cdp-request-observer'
 
+const step = (s: string) => process.stderr.write(`[step] ${s}\n`)
+
 const CHROME_PATH =
   process.env.BROWSEROS_CHROME_PATH ??
   process.env.CHROME_PATH ??
@@ -69,7 +71,20 @@ class RawCdpClient implements CdpRootLike {
   ): Promise<unknown> {
     const id = this.nextId++
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`CDP no reply: ${method}`))
+      }, 5000)
+      this.pending.set(id, {
+        resolve: (v) => {
+          clearTimeout(timer)
+          resolve(v)
+        },
+        reject: (e) => {
+          clearTimeout(timer)
+          reject(e)
+        },
+      })
       this.ws.send(JSON.stringify({ id, method, params, sessionId }))
     })
   }
@@ -152,7 +167,7 @@ describe('Phase 1 E2E: Real Chromium + Local Server', () => {
         return new Response('ok')
       },
       websocket: {
-        message() {},
+        message() { },
       },
     })
 
@@ -251,9 +266,22 @@ describe('Phase 1 E2E: Real Chromium + Local Server', () => {
 
       ws.close()
     } finally {
-      chrome.kill()
+      const exited = new Promise((r) => chrome.once('exit', r))
+      if (chrome.exitCode === null) {
+        chrome.kill()
+        await Promise.race([exited, new Promise((r) => setTimeout(r, 3000))])
+      }
       server.stop(true)
-      rmSync(userDataDir, { recursive: true, force: true })
+      try {
+        rmSync(userDataDir, {
+          recursive: true,
+          force: true,
+          maxRetries: 10,
+          retryDelay: 200,
+        })
+      } catch (err) {
+        console.warn('Temp profile not removed:', err)
+      }
     }
-  }, 20000)
+  }, 60000)
 })
