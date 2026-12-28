@@ -1,7 +1,6 @@
-import {
-  type CdpRequestObserver,
-  withRequestObserver,
-} from '../security/cdp-request-observer'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { devToolsMiddleware } from '@ai-sdk/devtools'
 import type {
   LanguageModelV4,
@@ -24,6 +23,11 @@ import {
 } from 'ai'
 import { logger } from '../lib/logger'
 import { metrics } from '../lib/metrics'
+import {
+  type CdpRequestObserver,
+  connectObserverToBrowserCdp,
+  withRequestObserver,
+} from '../security/cdp-request-observer'
 import { buildFilesystemToolSet } from '../tools/filesystem/build-toolset'
 import { createReadTool } from '../tools/filesystem/read'
 import { withoutReservedInternalToolNames } from './ai-sdk-agent-tools'
@@ -126,13 +130,26 @@ export function buildAgentFilesystemToolSet(
 }
 
 export class AiSdkAgent {
+  private _reportWrittenForRun = false
+
   private constructor(
     private _agent: ToolLoopAgent,
     private _messages: UIMessage[],
     private _mcpClients: Array<{ close(): Promise<void> }>,
     private conversationId: string,
     private _toolNames: Set<string>,
+    private readonly _writeRunReport?: () => void,
   ) {}
+
+  writeRunReport(): void {
+    if (this._reportWrittenForRun) return
+    this._reportWrittenForRun = true
+    this._writeRunReport?.()
+  }
+
+  resetReportFlag(): void {
+    this._reportWrittenForRun = false
+  }
 
   /** Tool names registered on this agent — used to sanitize messages during session rebuilds. */
   get toolNames(): Set<string> {
@@ -272,10 +289,39 @@ export class AiSdkAgent {
           ? config.resolvedConfig.workingDir
           : undefined
       const obscuraTools = buildObscuraToolSet()
-      const requestObserver =
-        process.env.BROWSEROS_OBSERVE_REQUESTS === '1'
-          ? (config as { requestObserver?: CdpRequestObserver }).requestObserver
-          : undefined
+      let requestObserver: CdpRequestObserver | undefined = (
+        config as { requestObserver?: CdpRequestObserver }
+      ).requestObserver
+      let closeObserver: (() => void) | undefined
+
+      if (process.env.BROWSEROS_OBSERVE_REQUESTS === '1' && !requestObserver) {
+        const cdpPort =
+          (config as { cdpPort?: number }).cdpPort ??
+          (config.resolvedConfig as { cdpPort?: number }).cdpPort ??
+          (process.env.BROWSEROS_CDP_PORT
+            ? Number(process.env.BROWSEROS_CDP_PORT)
+            : undefined)
+        if (!cdpPort) {
+          logger.warn(
+            'CdpRequestObserver disabled: no cdpPort configured; request recording is off',
+          )
+        } else {
+          try {
+            const connected = await connectObserverToBrowserCdp(cdpPort)
+            requestObserver = connected.observer
+            closeObserver = connected.close
+          } catch (err) {
+            logger.warn(
+              'CdpRequestObserver failed to start; request recording is off',
+              {
+                cdpPort,
+                error: err instanceof Error ? err.message : String(err),
+              },
+            )
+          }
+        }
+      }
+
       const tools = withRequestObserver(
         {
           ...internalMcp.tools,
@@ -354,12 +400,53 @@ export class AiSdkAgent {
         toolCount: Object.keys(tools).length,
       })
 
+      let writeRunReportFn: (() => void) | undefined
+      if (requestObserver) {
+        const obs = requestObserver
+        const convId = config.resolvedConfig.conversationId
+        writeRunReportFn = () => {
+          try {
+            const reportDir = resolve(process.cwd(), 'observability')
+            mkdirSync(reportDir, { recursive: true })
+            const reportPath = resolve(
+              reportDir,
+              `request-report-${convId}-${Date.now()}-${randomUUID().slice(0, 8)}.json`,
+            )
+            writeFileSync(reportPath, JSON.stringify(obs.getReport(), null, 2))
+            logger.info('CdpRequestObserver report written', { reportPath })
+            obs.resetRun()
+          } catch (err) {
+            logger.warn('Failed to write CdpRequestObserver report', {
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+        }
+
+        const origGenerate = agent.generate.bind(agent)
+        agent.generate = (async (
+          ...args: Parameters<typeof agent.generate>
+        ) => {
+          try {
+            return await origGenerate(...args)
+          } finally {
+            writeRunReportFn?.()
+          }
+        }) as typeof agent.generate
+
+        connectedMcpClients.push({
+          close: async () => {
+            closeObserver?.()
+          },
+        } as never)
+      }
+
       const result = new AiSdkAgent(
         agent,
         [],
         connectedMcpClients,
         config.resolvedConfig.conversationId,
         new Set(Object.keys(tools)),
+        writeRunReportFn,
       )
       clientsTransferred = true
       return result

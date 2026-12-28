@@ -8,7 +8,10 @@ import {
 } from './cdp-request-observer'
 
 class MockCdpSession implements CdpSessionLike {
-  private handlers = new Map<string, Array<(p: Record<string, unknown>) => void>>()
+  private handlers = new Map<
+    string,
+    Array<(p: Record<string, unknown>) => void>
+  >()
   public sentMethods: string[] = []
   public failNetworkEnable = false
 
@@ -49,23 +52,26 @@ class MockCdpRoot extends MockCdpSession implements CdpRootLike {
 describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
   it('redacts query parameter values, fragments, path secrets, short reset codes, data: and blob: URLs while preserving readable routes', () => {
     const redacted = redactUrlForLog(
-      'https://example.com/products/wireless-noise-cancelling-headphones/eyJhbGciOiJIUzI1NiJ9.secretpayload/user@example.com/reset/482910/AbC123XyZ9?token=secret123&code=abc#access_token=xyz',
+      'https://example.com/products/wireless-noise-cancelling-headphones/eyJhbGciOiJIUzI1NiJ9.secretpayload/user@example.com/reset/482910/AbC123XyZ9/a9f3c8e1b2d4079f12e4?token=secret123&code=abc#access_token=xyz',
     )
     expect(redacted).toBe(
-      'https://example.com/products/wireless-noise-cancelling-headphones/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]/reset/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]?token=[REDACTED]&code=[REDACTED]',
+      'https://example.com/products/wireless-noise-cancelling-headphones/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]/reset/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]/[REDACTED_SEGMENT]?token=[REDACTED]&code=[REDACTED]',
     )
     expect(redacted).not.toContain('secret123')
     expect(redacted).not.toContain('secretpayload')
     expect(redacted).not.toContain('user@example.com')
     expect(redacted).not.toContain('482910')
     expect(redacted).not.toContain('AbC123XyZ9')
+    expect(redacted).not.toContain('a9f3c8e1b2d4079f12e4')
 
-    expect(redactUrlForLog('data:text/html;base64,PHNjcmlwdD5zZWNyZXQ8L3NjcmlwdD4=')).toBe(
-      'data:text/html;[REDACTED]',
-    )
-    expect(redactUrlForLog('blob:https://example.com/550e8400-e29b-41d4-a716-446655440000')).toBe(
-      'blob:https://example.com/[REDACTED]',
-    )
+    expect(
+      redactUrlForLog('data:text/html;base64,PHNjcmlwdD5zZWNyZXQ8L3NjcmlwdD4='),
+    ).toBe('data:text/html;[REDACTED]')
+    expect(
+      redactUrlForLog(
+        'blob:https://example.com/550e8400-e29b-41d4-a716-446655440000',
+      ),
+    ).toBe('blob:https://example.com/[REDACTED]')
   })
 
   it('observes requests across pages, iframes, and workers with initiator attribution and WS sends', async () => {
@@ -95,7 +101,10 @@ describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
       requestId: 'req-1',
       frameId: 'frame-1',
       type: 'XHR',
-      initiator: { type: 'script', stack: { callFrames: [{ functionName: 'onClick' }] } },
+      initiator: {
+        type: 'script',
+        stack: { callFrames: [{ functionName: 'onClick' }] },
+      },
       request: { url: 'https://a.test/go?secret=123', method: 'GET' },
     })
     // Confirmed redirect from confirmed request
@@ -137,8 +146,12 @@ describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
     expect(report.webSocketSendEvents).toBe(1)
     expect(report.webSocketSends[0].payloadLength).toBe(19)
     expect(JSON.stringify(report)).not.toContain('SECRET_MESSAGE_BODY')
-    expect(report.requests.every((r) => !r.redactedUrl.includes('123'))).toBe(true)
-    expect(report.requests.every((r) => !r.redactedUrl.includes('tok'))).toBe(true)
+    expect(report.requests.every((r) => !r.redactedUrl.includes('123'))).toBe(
+      true,
+    )
+    expect(report.requests.every((r) => !r.redactedUrl.includes('tok'))).toBe(
+      true,
+    )
   })
 
   it('records uncapturable targets when Network.enable fails', async () => {
@@ -194,5 +207,194 @@ describe('Phase 1: CdpRequestObserver (Observe Only)', () => {
     expect(popupSession.sentMethods).toContain(
       'Runtime.runIfWaitingForDebugger',
     )
+  })
+
+  it('produces separate reports for two runs in one conversation with no requests carried over', async () => {
+    const root = new MockCdpRoot()
+    const observer = new CdpRequestObserver()
+    await observer.start(root)
+
+    root.emit('Target.attachedToTarget', {
+      sessionId: 's-page',
+      targetInfo: { targetId: 't-page', type: 'page' },
+    })
+
+    // Run 1
+    observer.beginAction('run-1', 'click')
+    root.sessions.get('s-page')!.emit('Network.requestWillBeSent', {
+      requestId: 'r-1',
+      request: { url: 'https://one.test/first', method: 'GET' },
+    })
+    observer.endAction('run-1')
+    const report1 = observer.getReport()
+    expect(report1.totalRequests).toBe(1)
+    expect(report1.requests[0].redactedUrl).toBe('https://one.test/first')
+    observer.resetRun()
+
+    // Run 2
+    observer.beginAction('run-2', 'click')
+    root.sessions.get('s-page')!.emit('Network.requestWillBeSent', {
+      requestId: 'r-2',
+      request: { url: 'https://two.test/second', method: 'POST' },
+    })
+    observer.endAction('run-2')
+    const report2 = observer.getReport()
+    expect(report2.totalRequests).toBe(1)
+    expect(report2.requests[0].redactedUrl).toBe('https://two.test/second')
+  })
+
+  it('writes report even when a run throws an error', async () => {
+    const root = new MockCdpRoot()
+    const observer = new CdpRequestObserver()
+    await observer.start(root)
+
+    let reportWritten: ReturnType<typeof observer.getReport> | undefined
+    const runWithError = async () => {
+      try {
+        throw new Error('429 rate limited')
+      } finally {
+        reportWritten = observer.getReport()
+        observer.resetRun()
+      }
+    }
+
+    await expect(runWithError()).rejects.toThrow('429 rate limited')
+    expect(reportWritten).toBeDefined()
+    expect(reportWritten?.totalRequests).toBe(0)
+  })
+
+  it('writes report only after streamed tool calls finish, not when stream() returns', async () => {
+    const root = new MockCdpRoot()
+    const observer = new CdpRequestObserver()
+    await observer.start(root)
+
+    root.emit('Target.attachedToTarget', {
+      sessionId: 's-page',
+      targetInfo: { targetId: 't-page', type: 'page' },
+    })
+
+    let finalReport: ReturnType<typeof observer.getReport> | undefined
+    let writeCount = 0
+    const fakeStream = async () => {
+      let written = false
+      const writeOnce = () => {
+        if (written) return
+        written = true
+        writeCount++
+        finalReport = observer.getReport()
+        observer.resetRun()
+      }
+      return {
+        consume: async () => {
+          try {
+            observer.beginAction('act-stream', 'click')
+            root.sessions.get('s-page')!.emit('Network.requestWillBeSent', {
+              requestId: 'r-stream',
+              request: { url: 'https://stream.test/submit', method: 'POST' },
+            })
+            observer.endAction('act-stream')
+          } finally {
+            writeOnce()
+          }
+        },
+      }
+    }
+
+    const res = await fakeStream()
+    expect(writeCount).toBe(0)
+    await res.consume()
+    expect(writeCount).toBe(1)
+    expect(finalReport?.totalRequests).toBe(1)
+    expect(finalReport?.requests[0].redactedUrl).toBe(
+      'https://stream.test/submit',
+    )
+  })
+
+  it('withStreamFinalize writes report on stream finish, error, and cancel', async () => {
+    const makeFinalizedStream = <T>(
+      src: ReadableStream<T>,
+      onFinalize: () => void,
+    ) => {
+      const reader = src.getReader()
+      let finalized = false
+      const finalizeOnce = () => {
+        if (finalized) return
+        finalized = true
+        onFinalize()
+      }
+      return new ReadableStream<T>({
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read()
+            if (done) {
+              finalizeOnce()
+              controller.close()
+              return
+            }
+            controller.enqueue(value)
+          } catch (err) {
+            finalizeOnce()
+            controller.error(err)
+          }
+        },
+        async cancel(reason) {
+          try {
+            await reader.cancel(reason)
+          } finally {
+            finalizeOnce()
+          }
+        },
+      })
+    }
+
+    // 1. Completed stream with tool request
+    let finishWrites = 0
+    const s1 = makeFinalizedStream(
+      new ReadableStream({
+        start(c) {
+          c.enqueue('tool-call-chunk')
+          c.close()
+        },
+      }),
+      () => {
+        finishWrites++
+      },
+    )
+    const r1 = s1.getReader()
+    while (!(await r1.read()).done) {}
+    expect(finishWrites).toBe(1)
+
+    // 2. Errored stream
+    let errorWrites = 0
+    const s2 = makeFinalizedStream(
+      new ReadableStream({
+        start(c) {
+          c.error(new Error('model stream error'))
+        },
+      }),
+      () => {
+        errorWrites++
+      },
+    )
+    const r2 = s2.getReader()
+    await expect(r2.read()).rejects.toThrow('model stream error')
+    expect(errorWrites).toBe(1)
+
+    // 3. Cancelled stream
+    let cancelWrites = 0
+    const s3 = makeFinalizedStream(
+      new ReadableStream({
+        start(c) {
+          c.enqueue('chunk-1')
+        },
+      }),
+      () => {
+        cancelWrites++
+      },
+    )
+    const r3 = s3.getReader()
+    await r3.read()
+    await r3.cancel('client disconnect')
+    expect(cancelWrites).toBe(1)
   })
 })

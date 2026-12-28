@@ -89,6 +89,7 @@ const JWT_SEGMENT = /^eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/
 const UUID_SEGMENT =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const HEX_TOKEN_SEGMENT = /^[0-9a-f]{16,}$/i
+const LOWER_ALNUM_TOKEN_SEGMENT = /^(?=.*[a-z])(?=.*\d)[a-z0-9]{16,}$/
 const MIXED_TOKEN_SEGMENT =
   /^(?=.*[A-Z])(?=.*[a-z])(?=.*\d)[A-Za-z0-9\-._~+/=]{8,}$/
 const SHORT_RESET_CODE_SEGMENT = /^\d{4,10}$/
@@ -103,6 +104,7 @@ function redactPathSegments(pathname: string): string {
         JWT_SEGMENT.test(seg) ||
         UUID_SEGMENT.test(seg) ||
         HEX_TOKEN_SEGMENT.test(seg) ||
+        LOWER_ALNUM_TOKEN_SEGMENT.test(seg) ||
         MIXED_TOKEN_SEGMENT.test(seg) ||
         SHORT_RESET_CODE_SEGMENT.test(seg)
       ) {
@@ -211,7 +213,12 @@ export class CdpRequestObserver {
       })
 
       const session = root.session(sessionId)
-      this.wireSessionEvents(session, sessionId, targetInfo.targetId, targetType)
+      this.wireSessionEvents(
+        session,
+        sessionId,
+        targetInfo.targetId,
+        targetType,
+      )
 
       // Recursively auto-attach, enable Network, and resume back to back without awaiting
       this.listenForTargetAttach(session, root)
@@ -229,8 +236,7 @@ export class CdpRequestObserver {
         this.uncapturableTargets.push({
           targetId: targetInfo.targetId!,
           targetType: targetInfo.type ?? 'unknown',
-          reason:
-            err instanceof Error ? err.message : 'Network.enable failed',
+          reason: err instanceof Error ? err.message : 'Network.enable failed',
           timestamp: Date.now(),
         })
       })
@@ -255,7 +261,9 @@ export class CdpRequestObserver {
   }
 
   endAction(actionId: string): void {
-    const action = this.actions.find((a) => a.actionId === actionId && !a.endedAt)
+    const action = this.actions.find(
+      (a) => a.actionId === actionId && !a.endedAt,
+    )
     if (action) {
       action.endedAt = Date.now()
     }
@@ -390,6 +398,13 @@ export class CdpRequestObserver {
     return undefined
   }
 
+  resetRun(): void {
+    this.requests.length = 0
+    this.webSocketSends.length = 0
+    this.uncapturableTargets.length = 0
+    this.actions.length = 0
+  }
+
   getReport(): ObserverReport {
     const likelyRequests = this.requests.filter(
       (r) => r.attributionConfidence === 'likely',
@@ -447,4 +462,139 @@ export function withRequestObserver(
     }
   }
   return wrapped
+}
+
+/**
+ * Opens a separate WebSocket CDP connection to the running browser on cdpPort,
+ * starts CdpRequestObserver, and returns a close() handle to detach/close it.
+ */
+export async function connectObserverToBrowserCdp(cdpPort: number): Promise<{
+  observer: CdpRequestObserver
+  close: () => void
+}> {
+  const versionRes = await fetch(`http://127.0.0.1:${cdpPort}/json/version`)
+  if (!versionRes.ok) {
+    throw new Error(`CDP /json/version returned ${versionRes.status}`)
+  }
+  const { webSocketDebuggerUrl } = (await versionRes.json()) as {
+    webSocketDebuggerUrl?: string
+  }
+  if (!webSocketDebuggerUrl) {
+    throw new Error('Missing webSocketDebuggerUrl from CDP /json/version')
+  }
+
+  const ws = new WebSocket(webSocketDebuggerUrl)
+  await new Promise<void>((resolve, reject) => {
+    const t = setTimeout(
+      () => reject(new Error('Timed out connecting observer CDP WebSocket')),
+      5000,
+    )
+    ws.addEventListener('open', () => {
+      clearTimeout(t)
+      resolve()
+    })
+    ws.addEventListener('error', () => {
+      clearTimeout(t)
+      reject(new Error('Observer CDP WebSocket connection error'))
+    })
+  })
+
+  let nextId = 1
+  const pending = new Map<
+    number,
+    { resolve: (v: unknown) => void; reject: (e: Error) => void }
+  >()
+  const globalHandlers = new Map<
+    string,
+    Array<(p: Record<string, unknown>) => void>
+  >()
+  const sessionHandlers = new Map<
+    string,
+    Map<string, Array<(p: Record<string, unknown>) => void>>
+  >()
+  const sessionCache = new Map<string, CdpSessionLike>()
+
+  ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(String(ev.data)) as {
+      id?: number
+      method?: string
+      params?: Record<string, unknown>
+      sessionId?: string
+      result?: unknown
+      error?: { message: string }
+    }
+    if (typeof msg.id === 'number') {
+      const p = pending.get(msg.id)
+      if (p) {
+        pending.delete(msg.id)
+        if (msg.error) p.reject(new Error(msg.error.message))
+        else p.resolve(msg.result)
+      }
+      return
+    }
+    if (msg.method) {
+      const params = msg.params ?? {}
+      if (msg.sessionId) {
+        const map = sessionHandlers.get(msg.sessionId)
+        for (const h of map?.get(msg.method) ?? []) h(params)
+      } else {
+        for (const h of globalHandlers.get(msg.method) ?? []) h(params)
+      }
+    }
+  })
+
+  const send = (
+    method: string,
+    params: Record<string, unknown> = {},
+    sessionId?: string,
+  ): Promise<unknown> => {
+    const id = nextId++
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject })
+      ws.send(JSON.stringify({ id, method, params, sessionId }))
+    })
+  }
+
+  const root: CdpRootLike = {
+    send: (method, params) => send(method, params),
+    on: (event, handler) => {
+      const list = globalHandlers.get(event) ?? []
+      list.push(handler)
+      globalHandlers.set(event, list)
+    },
+    session: (sessionId: string) => {
+      let cached = sessionCache.get(sessionId)
+      if (!cached) {
+        cached = {
+          send: (method, params) => send(method, params, sessionId),
+          on: (event, handler) => {
+            let map = sessionHandlers.get(sessionId)
+            if (!map) {
+              map = new Map()
+              sessionHandlers.set(sessionId, map)
+            }
+            const list = map.get(event) ?? []
+            list.push(handler)
+            map.set(event, list)
+          },
+        }
+        sessionCache.set(sessionId, cached)
+      }
+      return cached
+    },
+  }
+
+  const observer = new CdpRequestObserver()
+  await observer.start(root)
+
+  return {
+    observer,
+    close: () => {
+      try {
+        ws.close()
+      } catch {
+        // Ignore close errors
+      }
+    },
+  }
 }

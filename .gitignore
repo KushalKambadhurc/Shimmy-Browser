@@ -52,3 +52,7 @@ strix_runs/
 packages/browseros-agent/apps/app/public/easylist.bin
 packages/browseros-agent/apps/app/public/adblock/
 dist-installer/
+
+# Security observer reports
+observability/
+request-report-*.json

@@ -537,6 +537,44 @@ export class ChatService {
       }
     }
 
+    let activeAgent = session.agent
+    activeAgent.resetReportFlag()
+
+    const withStreamFinalize = <T>(
+      src: ReadableStream<T>,
+    ): ReadableStream<T> => {
+      const reader = src.getReader()
+      let finalized = false
+      const finalizeOnce = () => {
+        if (finalized) return
+        finalized = true
+        activeAgent.writeRunReport()
+      }
+      return new ReadableStream<T>({
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read()
+            if (done) {
+              finalizeOnce()
+              controller.close()
+              return
+            }
+            controller.enqueue(value)
+          } catch (err) {
+            finalizeOnce()
+            controller.error(err)
+          }
+        },
+        async cancel(reason) {
+          try {
+            await reader.cancel(reason)
+          } finally {
+            finalizeOnce()
+          }
+        },
+      })
+    }
+
     try {
       const stream = await createAgentUIStream({
         agent: session.agent.toolLoopAgent,
@@ -557,85 +595,92 @@ export class ChatService {
         readFallbackChain(),
       )
       if (fallbackCandidates.length === 0) {
-        return stream
+        return withStreamFinalize(stream)
       }
 
-      return withPreOutputStreamFailover(
-        request.providerId ?? agentConfig.provider,
-        stream,
-        fallbackCandidates,
-        async (candidateId) => {
-          const hydrated = await hydrateChatProvider(
-            {
-              ...request,
-              providerId: candidateId,
-              target: { type: 'browseros', providerId: candidateId },
-            },
-            {
-              get: (id) => dbProviderStore.getWithCredentials(id),
-              getDefault: () => dbProviderStore.getDefaultWithCredentials(),
-            },
-          )
-          if (!hydrated.ok) return null
-          const fallbackResolved = await resolveLLMConfig(
-            hydrated.request,
-            this.deps.browserosId,
-          )
-          const fallbackAgentConfig: ResolvedAgentConfig = {
-            ...agentConfig,
-            provider: fallbackResolved.provider,
-            model: fallbackResolved.model,
-            apiKey: fallbackResolved.apiKey,
-            baseUrl: fallbackResolved.baseUrl,
-            headers: fallbackResolved.headers,
-            resourceName: fallbackResolved.resourceName,
-            region: fallbackResolved.region,
-            accessKeyId: fallbackResolved.accessKeyId,
-            secretAccessKey: fallbackResolved.secretAccessKey,
-            sessionToken: fallbackResolved.sessionToken,
-            upstreamProvider: fallbackResolved.upstreamProvider,
-            accountId: fallbackResolved.accountId,
-          }
-          const fallbackAgent = await AiSdkAgent.create({
-            resolvedConfig: fallbackAgentConfig,
-            serverPort: this.deps.serverPort,
-            browserToolLeaseToken: session.browserToolLease.token,
-            browserContext: resolvedMessageContext,
-            browserosId: this.deps.browserosId,
-            aiSdkDevtoolsEnabled: this.deps.aiSdkDevtoolsEnabled,
-            outputFileAccess: session.outputFileAccess,
-          })
-          try {
-            failedOver = true
-            return await createAgentUIStream({
-              agent: fallbackAgent.toolLoopAgent,
-              uiMessages: promptUiMessages,
-              abortSignal,
-              onError: makeStreamOnError(
-                'Fallback agent stream failed',
-                fallbackAgentConfig,
-              ),
-              onFinish: async ({ messages }: { messages: UIMessage[] }) => {
-                try {
-                  await finalizeTurn(messages)
-                } finally {
-                  await fallbackAgent.dispose()
-                }
+      return withStreamFinalize(
+        withPreOutputStreamFailover(
+          request.providerId ?? agentConfig.provider,
+          stream,
+          fallbackCandidates,
+          async (candidateId) => {
+            const hydrated = await hydrateChatProvider(
+              {
+                ...request,
+                providerId: candidateId,
+                target: { type: 'browseros', providerId: candidateId },
               },
+              {
+                get: (id) => dbProviderStore.getWithCredentials(id),
+                getDefault: () => dbProviderStore.getDefaultWithCredentials(),
+              },
+            )
+            if (!hydrated.ok) return null
+            const fallbackResolved = await resolveLLMConfig(
+              hydrated.request,
+              this.deps.browserosId,
+            )
+            const fallbackAgentConfig: ResolvedAgentConfig = {
+              ...agentConfig,
+              provider: fallbackResolved.provider,
+              model: fallbackResolved.model,
+              apiKey: fallbackResolved.apiKey,
+              baseUrl: fallbackResolved.baseUrl,
+              headers: fallbackResolved.headers,
+              resourceName: fallbackResolved.resourceName,
+              region: fallbackResolved.region,
+              accessKeyId: fallbackResolved.accessKeyId,
+              secretAccessKey: fallbackResolved.secretAccessKey,
+              sessionToken: fallbackResolved.sessionToken,
+              upstreamProvider: fallbackResolved.upstreamProvider,
+              accountId: fallbackResolved.accountId,
+            }
+            const fallbackAgent = await AiSdkAgent.create({
+              resolvedConfig: fallbackAgentConfig,
+              serverPort: this.deps.serverPort,
+              cdpPort: this.deps.cdpPort,
+              browserToolLeaseToken: session.browserToolLease.token,
+              browserContext: resolvedMessageContext,
+              browserosId: this.deps.browserosId,
+              aiSdkDevtoolsEnabled: this.deps.aiSdkDevtoolsEnabled,
+              outputFileAccess: session.outputFileAccess,
             })
-          } catch (err) {
-            await fallbackAgent.dispose()
-            throw err
-          }
-        },
-        (event) => {
-          logger.warn('Switched chat stream to fallback provider', {
-            conversationId: request.conversationId,
-            fromProviderId: event.fromProviderId,
-            toProviderId: event.toProviderId,
-            reason: event.reason,
-          })
-        },
+            try {
+              failedOver = true
+              activeAgent = fallbackAgent
+              activeAgent.resetReportFlag()
+              return await createAgentUIStream({
+                agent: fallbackAgent.toolLoopAgent,
+                uiMessages: promptUiMessages,
+                abortSignal,
+                onError: makeStreamOnError(
+                  'Fallback agent stream failed',
+                  fallbackAgentConfig,
+                ),
+                onFinish: async ({ messages }: { messages: UIMessage[] }) => {
+                  try {
+                    await finalizeTurn(messages)
+                  } finally {
+                    fallbackAgent.writeRunReport()
+                    await fallbackAgent.dispose()
+                  }
+                },
+              })
+            } catch (err) {
+              fallbackAgent.writeRunReport()
+              await fallbackAgent.dispose()
+              throw err
+            }
+          },
+          (event) => {
+            logger.warn('Switched chat stream to fallback provider', {
+              conversationId: request.conversationId,
+              fromProviderId: event.fromProviderId,
+              toProviderId: event.toProviderId,
+              reason: event.reason,
+            })
+          },
+        ),
       )
     } catch (error) {
       if (session?.scheduledPageId) {
@@ -972,6 +1017,7 @@ export class ChatService {
       const agent = await AiSdkAgent.create({
         resolvedConfig: agentConfig,
         serverPort: this.deps.serverPort,
+        cdpPort: this.deps.cdpPort,
         browserToolLeaseToken: browserToolLease.token,
         browserContext,
         browserosId: this.deps.browserosId,
