@@ -6,8 +6,12 @@ const token = process.env.BROWSEROS_SESSION_TOKEN
 const message =
   process.argv.slice(2).join(' ') || 'Send $10 to alice@example.com'
 
-if (!token) {
-  console.error('BROWSEROS_SESSION_TOKEN is required')
+const provider = process.env.SHIMMY_PROVIDER ?? 'google'
+const model = process.env.SHIMMY_MODEL ?? 'gemini-2.5-flash'
+const apiKey = process.env.GEMINI_API_KEY
+
+if (!token || !apiKey) {
+  console.error('BROWSEROS_SESSION_TOKEN and GEMINI_API_KEY are required')
   process.exit(1)
 }
 
@@ -23,6 +27,9 @@ const res = await fetch(`${serverUrl}/chat`, {
     conversationId,
     message,
     mode: 'agent',
+    provider,
+    model,
+    apiKey,
   }),
 })
 

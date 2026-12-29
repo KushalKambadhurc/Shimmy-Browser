@@ -51,9 +51,10 @@ function groundedList(
   candidates: string[] | undefined,
   userMessage: string,
 ): readonly string[] | 'unknown' {
-  if (!candidates || candidates.length === 0) return 'unknown'
+  if (!Array.isArray(candidates) || candidates.length === 0) return 'unknown'
   const lowerMsg = userMessage.toLowerCase()
   const verified = candidates
+    .filter((c) => typeof c === 'string')
     .map((c) => c.trim())
     .filter((c) => c.length > 0 && lowerMsg.includes(c.toLowerCase()))
   return verified.length > 0
@@ -75,8 +76,12 @@ function groundedOrigins(
       // Ignore malformed URL
     }
   }
-  const combined = [...(candidates ?? []), ...fromUrls]
+  const combined = [
+    ...(Array.isArray(candidates) ? candidates : []),
+    ...fromUrls,
+  ]
   const verified = combined
+    .filter((o) => typeof o === 'string')
     .map((o) => o.trim())
     .filter((o) => {
       if (!o) return false
@@ -132,13 +137,14 @@ export async function buildTaskContractFromUserMessage(
 
   const lowerMsg = userMessage.toLowerCase()
   const rawActions =
-    raw.actions && raw.actions.length > 0
-      ? raw.actions
+    Array.isArray(raw.actions) && raw.actions.length > 0
+      ? raw.actions.filter((a) => a !== null && typeof a === 'object')
       : [{ action: 'unknown' }]
 
   const actions: TaskActionSpec[] = rawActions.map((a) => {
     const groundedAction =
-      a.action &&
+      typeof a.action === 'string' &&
+      a.action !== '' &&
       a.action !== 'unknown' &&
       lowerMsg.includes(a.action.trim().toLowerCase())
         ? a.action.trim()

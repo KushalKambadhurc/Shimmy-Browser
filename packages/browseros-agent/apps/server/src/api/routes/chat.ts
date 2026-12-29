@@ -36,7 +36,10 @@ import {
   type Env,
   type HydratedChatRequest,
 } from '../types'
-import { isTrustedAppRequest } from '../utils/request-auth'
+import {
+  isTrustedAppRequest,
+  requireTrustedAppOrigin,
+} from '../utils/request-auth'
 import { ConversationIdParamSchema } from '../utils/validation'
 
 interface ChatRouteDeps {
@@ -256,7 +259,9 @@ export function createChatRoutes(deps: ChatRouteDeps): Hono<Env> {
       )
     },
   )
-  app.post('/contract/:contractId', async (c) => {
+  // /chat is open to requests without an Origin, so this route needs its own
+  // check: only a trusted app holding the session token may decide a contract.
+  app.post('/contract/:contractId', requireTrustedAppOrigin(), async (c) => {
     const contractId = c.req.param('contractId')
     const body = (await c.req.json().catch(() => ({}))) as {
       decision?: 'confirm' | 'reject'

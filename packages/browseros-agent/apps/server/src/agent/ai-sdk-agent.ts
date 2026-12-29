@@ -334,7 +334,8 @@ export class AiSdkAgent {
       }
       const allowedTools =
         process.env.BROWSEROS_TASK_CONTRACT === '1'
-          ? (filterToolsByAllowList(rawTools) as ToolSet)
+          ? // Browser tools only: an external tool could reuse an allowed name.
+            (filterToolsByAllowList(internalMcp.tools) as ToolSet)
           : rawTools
       const tools = withRequestObserver(allowedTools, requestObserver)
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import {
   buildTaskContractFromUserMessage,
+  createModelContractExtractor,
+  filterToolsByAllowList,
   TaskContractStore,
 } from './task-contract'
 
@@ -116,5 +118,33 @@ describe('Phase 2: TaskContract', () => {
     store.reject(c2.contractId)
     expect(await p2).toBe('rejected')
     expect(store.get(c2.contractId)?.status).toBe('rejected')
+  })
+})
+
+describe('Phase 2: safety defaults', () => {
+  it('excludes run, evaluate and tools added later', () => {
+    const tools = { act: 1, run: 2, evaluate: 3, some_new_tool: 4 }
+    expect(Object.keys(filterToolsByAllowList(tools))).toEqual(['act'])
+  })
+
+  it('treats badly shaped model output as unknown', async () => {
+    const extractor = createModelContractExtractor(
+      async () =>
+        '{"allowedOrigins":"x","actions":[null,{"action":7,"recipients":"bob","files":[1]}]}',
+    )
+    const contract = await buildTaskContractFromUserMessage(
+      'add bob',
+      'c1',
+      extractor,
+    )
+    expect(contract.allowedOrigins).toBe('unknown')
+    expect(contract.actions).toEqual([
+      {
+        action: 'unknown',
+        recipients: 'unknown',
+        amounts: 'unknown',
+        files: 'unknown',
+      },
+    ])
   })
 })

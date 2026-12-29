@@ -13,6 +13,7 @@ import {
   createAgentUIStream,
   createUIMessageStream,
   createUIMessageStreamResponse,
+  generateText,
   type UIMessage,
   type UIMessageChunk,
 } from 'ai'
@@ -24,6 +25,7 @@ import {
   sanitizeMessagesForToolset,
   stripReasoningParts,
 } from '../../agent/message-validation'
+import { createLanguageModel } from '../../agent/provider-factory'
 import type { AgentSession, SessionStore } from '../../agent/session-store'
 import type { ResolvedAgentConfig } from '../../agent/types'
 import {
@@ -47,7 +49,11 @@ import {
   withPreOutputStreamFailover,
 } from '../../lib/providers/fallback-chain'
 import { dbProviderStore } from '../../lib/providers/provider-store'
-import type { TaskContractStore } from '../../security/task-contract'
+import { gateStreamOnContract } from '../../security/contract-gate'
+import {
+  createModelContractExtractor,
+  type TaskContractStore,
+} from '../../security/task-contract'
 import type { KlavisService } from '../services/klavis'
 import type {
   BrowserMcpModule,
@@ -122,6 +128,19 @@ export class ChatService {
     request: HydratedChatRequest,
     _requestAbortSignal: AbortSignal,
   ): Promise<Response> {
+    if (
+      process.env.BROWSEROS_TASK_CONTRACT === '1' &&
+      request.target?.type &&
+      request.target.type !== 'browseros'
+    ) {
+      return Response.json(
+        {
+          error: `Target type "${request.target.type}" is not allowed when BROWSEROS_TASK_CONTRACT=1`,
+        },
+        { status: 403 },
+      )
+    }
+
     try {
       await this.conversationRuns.start({
         conversationId: request.conversationId,
@@ -541,17 +560,20 @@ export class ChatService {
     }
 
     let activeAgent = session.agent
-    activeAgent.resetReportFlag()
+    activeAgent.resetReportFlag?.()
 
     const withStreamFinalize = <T>(
       src: ReadableStream<T>,
     ): ReadableStream<T> => {
+      // Reports exist only while recording. Otherwise leave the stream alone:
+      // the extra layer delays run completion.
+      if (process.env.BROWSEROS_OBSERVE_REQUESTS !== '1') return src
       const reader = src.getReader()
       let finalized = false
       const finalizeOnce = () => {
         if (finalized) return
         finalized = true
-        activeAgent.writeRunReport()
+        activeAgent.writeRunReport?.()
       }
       return new ReadableStream<T>({
         async pull(controller) {
@@ -579,11 +601,6 @@ export class ChatService {
     }
 
     if (process.env.BROWSEROS_TASK_CONTRACT === '1') {
-      if (request.target?.type && request.target.type !== 'browseros') {
-        throw new Error(
-          `Target type "${request.target.type}" is not allowed when BROWSEROS_TASK_CONTRACT=1`,
-        )
-      }
       if (!process.env.BROWSEROS_SESSION_TOKEN) {
         throw new Error(
           'BROWSEROS_SESSION_TOKEN is required when BROWSEROS_TASK_CONTRACT=1',
@@ -595,36 +612,30 @@ export class ChatService {
           'TaskContractStore is required when BROWSEROS_TASK_CONTRACT=1',
         )
       }
-      const userMsgText = request.message ?? ''
-
-      return new ReadableStream<UIMessageChunk>({
-        async start(controller) {
-          const contract = await contractStore.createPending(
-            userMsgText,
-            request.conversationId,
-          )
-          controller.enqueue({
-            type: 'data-task-contract',
-            data: contract,
-          } as unknown as UIMessageChunk)
-
-          const onAbort = () => {
-            contractStore.reject(contract.contractId, request.conversationId)
-          }
-          abortSignal?.addEventListener('abort', onAbort, { once: true })
-
-          const decision = await contractStore.waitForConfirmation(
-            contract.contractId,
-          )
-          abortSignal?.removeEventListener('abort', onAbort)
-
-          if (decision !== 'confirmed') {
-            controller.close()
-            return
-          }
-
-          try {
-            const agentStream = await createAgentUIStream({
+      // No provider failover here: one confirmation covers one agent.
+      return withStreamFinalize(
+        gateStreamOnContract({
+          store: contractStore,
+          conversationId: request.conversationId,
+          userMessage: request.message,
+          extractor: createModelContractExtractor(async (prompt) => {
+            const { model } = await createLanguageModel(agentConfig)
+            const { text } = await generateText({ model, prompt, abortSignal })
+            return text
+          }),
+          abortSignal,
+          onNotConfirmed: async () => {
+            // Drop the unanswered message so the next turn stays well formed.
+            session.agent.messages = messagesBeforeTurn
+            updateMessages(session.agent.messages)
+            if (session.scheduledPageId) {
+              const pageId = session.scheduledPageId
+              session.scheduledPageId = undefined
+              this.closeScheduledPage(pageId, request.conversationId)
+            }
+          },
+          run: () =>
+            createAgentUIStream({
               agent: session.agent.toolLoopAgent,
               uiMessages: promptUiMessages,
               abortSignal,
@@ -632,21 +643,9 @@ export class ChatService {
               onFinish: async ({ messages }: { messages: UIMessage[] }) => {
                 await finalizeTurn(messages)
               },
-            })
-            const reader = agentStream.getReader()
-            while (true) {
-              const { done, value } = await reader.read()
-              if (done) break
-              controller.enqueue(value)
-            }
-            activeAgent.writeRunReport()
-            controller.close()
-          } catch (err) {
-            activeAgent.writeRunReport()
-            controller.error(err)
-          }
-        },
-      })
+            }),
+        }),
+      )
     }
 
     try {
@@ -722,7 +721,7 @@ export class ChatService {
             try {
               failedOver = true
               activeAgent = fallbackAgent
-              activeAgent.resetReportFlag()
+              activeAgent.resetReportFlag?.()
               return await createAgentUIStream({
                 agent: fallbackAgent.toolLoopAgent,
                 uiMessages: promptUiMessages,
@@ -735,13 +734,13 @@ export class ChatService {
                   try {
                     await finalizeTurn(messages)
                   } finally {
-                    fallbackAgent.writeRunReport()
+                    fallbackAgent.writeRunReport?.()
                     await fallbackAgent.dispose()
                   }
                 },
               })
             } catch (err) {
-              fallbackAgent.writeRunReport()
+              fallbackAgent.writeRunReport?.()
               await fallbackAgent.dispose()
               throw err
             }
