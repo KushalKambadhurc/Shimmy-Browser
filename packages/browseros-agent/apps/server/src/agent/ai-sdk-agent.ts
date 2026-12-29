@@ -51,6 +51,8 @@ import type { ResolvedAgentConfig } from './types'
 export interface AiSdkAgentConfig {
   resolvedConfig: ResolvedAgentConfig
   serverPort: number
+  cdpPort?: number
+  requestObserver?: CdpRequestObserver
   browserToolLeaseToken: string
   browserContext?: BrowserContext
   browserosId?: string

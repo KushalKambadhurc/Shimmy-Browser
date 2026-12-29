@@ -10,8 +10,6 @@ import {
   withRequestObserver,
 } from './cdp-request-observer'
 
-const step = (s: string) => process.stderr.write(`[step] ${s}\n`)
-
 const CHROME_PATH =
   process.env.BROWSEROS_CHROME_PATH ??
   process.env.CHROME_PATH ??
@@ -119,7 +117,10 @@ class RawCdpClient implements CdpRootLike {
 
 describe('Phase 1 E2E: Real Chromium + Local Server', () => {
   it('observes background timer, cross-origin iframe, worker, popup, and WS send', async () => {
-    const server = Bun.serve({
+    const server: {
+      port: number | undefined
+      stop: (closeActive?: boolean) => void
+    } = Bun.serve({
       port: 0,
       fetch(req, srv) {
         const url = new URL(req.url)
@@ -167,7 +168,7 @@ describe('Phase 1 E2E: Real Chromium + Local Server', () => {
         return new Response('ok')
       },
       websocket: {
-        message() { },
+        message() {},
       },
     })
 
@@ -257,7 +258,9 @@ describe('Phase 1 E2E: Real Chromium + Local Server', () => {
       expect(urls.some((u) => u.includes('/api/from-worker'))).toBe(true)
       expect(urls.some((u) => u.includes('/api/from-popup'))).toBe(true)
       expect(timerReq).toBeDefined()
-      expect((timerReq?.attributionConfidence as string) !== 'confirmed').toBe(true)
+      expect((timerReq?.attributionConfidence as string) !== 'confirmed').toBe(
+        true,
+      )
       expect(report.webSocketConnections).toBeGreaterThanOrEqual(1)
       expect(report.webSocketSendEvents).toBeGreaterThanOrEqual(1)
       expect(JSON.stringify(report)).not.toContain('TOP_SECRET_WS_PAYLOAD')

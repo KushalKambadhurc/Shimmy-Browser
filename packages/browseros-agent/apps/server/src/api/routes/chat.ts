@@ -45,6 +45,7 @@ interface ChatRouteDeps {
   klavis?: KlavisService
   aiSdkDevtoolsEnabled?: boolean
   serverPort: number
+  cdpPort?: number
   resourcesDir?: string | null
   activity?: ServerActivity
   acpRuntime?: AcpAgentRuntime
@@ -80,6 +81,7 @@ export function createChatRoutes(deps: ChatRouteDeps): Hono<Env> {
     browserosId,
     aiSdkDevtoolsEnabled: deps.aiSdkDevtoolsEnabled,
     serverPort: deps.serverPort,
+    cdpPort: deps.cdpPort,
     resourcesDir: deps.resourcesDir,
     activity: deps.activity,
     acpRuntime: deps.acpRuntime,

@@ -74,6 +74,7 @@ export class Application {
         executionDir: this.config.executionDir,
         resourcesDir: this.config.resourcesDir,
         aiSdkDevtoolsEnabled: this.config.aiSdkDevtoolsEnabled,
+        cdpPort: this.config.cdpPort,
         onShutdown: () => this.stop('shutdown-endpoint'),
       })
     } catch (error) {

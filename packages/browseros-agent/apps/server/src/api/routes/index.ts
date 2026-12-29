@@ -142,6 +142,7 @@ export function createApiRoutes(deps: CreateApiRoutesDeps): Hono<Env> {
           klavis,
           aiSdkDevtoolsEnabled: config.aiSdkDevtoolsEnabled,
           serverPort: port,
+          cdpPort: config.cdpPort,
           resourcesDir,
           activity,
           acpRuntime,

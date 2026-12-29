@@ -156,6 +156,7 @@ export type Env = {
 }
 
 export interface HttpServerConfig {
+  cdpPort?: number
   port: number
   host?: string
 

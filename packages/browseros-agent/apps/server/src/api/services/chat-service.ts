@@ -82,6 +82,7 @@ export interface ChatServiceDeps {
   browserosId?: string
   aiSdkDevtoolsEnabled?: boolean
   serverPort: number
+  cdpPort?: number
   resourcesDir?: string | null
   activity?: ServerActivity
   acpAgentStore?: Pick<AcpAgentStore, 'get'>
