@@ -10,6 +10,7 @@ import { logger } from '../../lib/logger'
 import { metrics } from '../../lib/metrics'
 import { dbProviderStore } from '../../lib/providers/provider-store'
 import { Sentry } from '../../lib/sentry'
+import { TaskContractStore } from '../../security/task-contract'
 import {
   type ChatProviderLookup,
   hydrateChatProvider,
@@ -73,8 +74,10 @@ export function createChatRoutes(deps: ChatRouteDeps): Hono<Env> {
   const { browserosId } = deps
 
   const sessionStore = new SessionStore()
+  const taskContractStore = new TaskContractStore()
   const service = new ChatService({
     sessionStore,
+    taskContractStore,
     klavis: deps.klavis,
     browser: deps.browser,
     browserMcp: deps.browserMcp,
@@ -253,6 +256,35 @@ export function createChatRoutes(deps: ChatRouteDeps): Hono<Env> {
       )
     },
   )
+  app.post('/contract/:contractId', async (c) => {
+    const contractId = c.req.param('contractId')
+    const body = (await c.req.json().catch(() => ({}))) as {
+      decision?: 'confirm' | 'reject'
+      conversationId?: string
+      edits?: Record<string, unknown>
+    }
+    if (body.decision !== 'confirm' && body.decision !== 'reject') {
+      return c.json({ error: 'decision must be confirm or reject' }, 400)
+    }
+    const res =
+      body.decision === 'confirm'
+        ? taskContractStore.confirm(
+            contractId,
+            body.edits as never,
+            body.conversationId,
+          )
+        : taskContractStore.reject(contractId, body.conversationId)
+
+    if (res.status === 'not_found') return c.json({ error: 'Not found' }, 404)
+    if (res.status === 'wrong_conversation') {
+      return c.json({ error: 'Conversation mismatch' }, 403)
+    }
+    if (res.status === 'already_decided') {
+      return c.json({ error: 'Contract already decided' }, 409)
+    }
+    return c.json({ ok: true, contract: res.contract })
+  })
+
   return app
 }
 

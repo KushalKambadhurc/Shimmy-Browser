@@ -230,9 +230,25 @@ export class TaskContractStore {
     })
   }
 
-  confirm(contractId: string, edits?: ContractEdits): TaskContract | undefined {
+  confirm(
+    contractId: string,
+    edits?: ContractEdits,
+    expectedConversationId?: string,
+  ): {
+    contract?: TaskContract
+    status: 'confirmed' | 'not_found' | 'already_decided' | 'wrong_conversation'
+  } {
     const current = this.contracts.get(contractId)
-    if (!current || current.status !== 'pending') return current
+    if (!current) return { status: 'not_found' }
+    if (
+      expectedConversationId &&
+      current.conversationId !== expectedConversationId
+    ) {
+      return { status: 'wrong_conversation' }
+    }
+    if (current.status !== 'pending') {
+      return { contract: current, status: 'already_decided' }
+    }
 
     const updatedOrigins =
       edits?.allowedOrigins !== undefined
@@ -274,12 +290,27 @@ export class TaskContractStore {
 
     this.contracts.set(contractId, confirmed)
     this.resolveWaiters(contractId, 'confirmed')
-    return confirmed
+    return { contract: confirmed, status: 'confirmed' }
   }
 
-  reject(contractId: string): TaskContract | undefined {
+  reject(
+    contractId: string,
+    expectedConversationId?: string,
+  ): {
+    contract?: TaskContract
+    status: 'rejected' | 'not_found' | 'already_decided' | 'wrong_conversation'
+  } {
     const current = this.contracts.get(contractId)
-    if (!current || current.status !== 'pending') return current
+    if (!current) return { status: 'not_found' }
+    if (
+      expectedConversationId &&
+      current.conversationId !== expectedConversationId
+    ) {
+      return { status: 'wrong_conversation' }
+    }
+    if (current.status !== 'pending') {
+      return { contract: current, status: 'already_decided' }
+    }
 
     const rejected = deepFreeze<TaskContract>({
       ...current,
@@ -287,7 +318,7 @@ export class TaskContractStore {
     })
     this.contracts.set(contractId, rejected)
     this.resolveWaiters(contractId, 'rejected')
-    return rejected
+    return { contract: rejected, status: 'rejected' }
   }
 
   private resolveWaiters(
@@ -298,6 +329,31 @@ export class TaskContractStore {
     this.waiters.delete(contractId)
     for (const fn of list) {
       fn(status)
+    }
+  }
+}
+
+/**
+ * Creates a tool-free model extractor that sees ONLY the user's message.
+ * If the model call fails or returns invalid JSON, all fields stay 'unknown'.
+ */
+export function createModelContractExtractor(
+  generateFn: (prompt: string) => Promise<string>,
+): ContractExtractorFn {
+  return async (userMessage: string): Promise<RawExtractedContract> => {
+    try {
+      const prompt = [
+        'Extract a JSON object from the user message below.',
+        'Schema: {"allowedOrigins": string[], "actions": [{"action": string, "recipients": string[], "amounts": string[], "files": string[]}]}',
+        'Only include values that literally appear in the user message. Never guess.',
+        `User message: ${userMessage}`,
+      ].join('\n')
+      const text = await generateFn(prompt)
+      const jsonMatch = text.match(/\{[\s\S]*\}/)
+      if (!jsonMatch) return {}
+      return JSON.parse(jsonMatch[0]) as RawExtractedContract
+    } catch {
+      return {}
     }
   }
 }

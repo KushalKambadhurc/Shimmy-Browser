@@ -1,0 +1,61 @@
+import { createInterface } from 'node:readline/promises'
+
+const serverUrl = process.env.BROWSEROS_SERVER_URL ?? 'http://127.0.0.1:9111'
+const origin = process.env.BROWSEROS_TRUSTED_ORIGINS ?? 'http://127.0.0.1:5999'
+const token = process.env.BROWSEROS_SESSION_TOKEN
+const message =
+  process.argv.slice(2).join(' ') || 'Send $10 to alice@example.com'
+
+if (!token) {
+  console.error('BROWSEROS_SESSION_TOKEN is required')
+  process.exit(1)
+}
+
+const conversationId = crypto.randomUUID()
+const res = await fetch(`${serverUrl}/chat`, {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    Origin: origin,
+    Authorization: `Bearer ${token}`,
+  },
+  body: JSON.stringify({
+    conversationId,
+    message,
+    mode: 'agent',
+  }),
+})
+
+if (!res.body) {
+  console.error('No response body')
+  process.exit(1)
+}
+
+const reader = res.body.getReader()
+const decoder = new TextDecoder()
+const rl = createInterface({ input: process.stdin, output: process.stdout })
+
+while (true) {
+  const { done, value } = await reader.read()
+  if (done) break
+  const chunk = decoder.decode(value, { stream: true })
+  process.stdout.write(chunk)
+  if (chunk.includes('data-task-contract')) {
+    const match = chunk.match(/"contractId":"([^"]+)"/)
+    if (match) {
+      const answer = await rl.question('\nConfirm contract? (y/n): ')
+      const decision =
+        answer.trim().toLowerCase() === 'y' ? 'confirm' : 'reject'
+      await fetch(`${serverUrl}/chat/contract/${match[1]}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: origin,
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ decision, conversationId }),
+      })
+    }
+  }
+}
+rl.close()

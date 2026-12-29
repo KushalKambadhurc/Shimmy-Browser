@@ -47,6 +47,7 @@ import {
   withPreOutputStreamFailover,
 } from '../../lib/providers/fallback-chain'
 import { dbProviderStore } from '../../lib/providers/provider-store'
+import type { TaskContractStore } from '../../security/task-contract'
 import type { KlavisService } from '../services/klavis'
 import type {
   BrowserMcpModule,
@@ -76,6 +77,7 @@ import {
 
 export interface ChatServiceDeps {
   sessionStore: SessionStore
+  taskContractStore?: TaskContractStore
   klavis?: KlavisService
   browser: Browser
   browserMcp: Pick<BrowserMcpModule, 'createLease'>
