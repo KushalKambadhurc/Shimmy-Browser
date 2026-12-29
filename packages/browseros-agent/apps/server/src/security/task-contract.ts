@@ -359,16 +359,14 @@ export function createModelContractExtractor(
 }
 
 export const CONTRACT_MODE_TOOL_ALLOWLIST = new Set([
-  'browser_navigate',
-  'browser_click',
-  'browser_type',
-  'browser_scroll',
-  'browser_snapshot',
-  'browser_back',
-  'browser_forward',
-  'open_tab',
-  'switch_tab',
-  'close_tab',
+  'navigate',
+  'snapshot',
+  'act',
+  'read',
+  'grep',
+  'diff',
+  'wait',
+  'tabs',
 ])
 
 /**

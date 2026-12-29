@@ -200,7 +200,24 @@ export function registerBrowserTools(
   defaults: BrowserToolDefaults = {},
   options: BrowserToolRegistrationOptions = {},
 ): void {
-  const register = server.registerTool.bind(server) as unknown as RegisterFn
+  const rawRegister = server.registerTool.bind(server) as unknown as RegisterFn
+  const allowList =
+    process.env.BROWSEROS_TASK_CONTRACT === '1'
+      ? new Set([
+          'navigate',
+          'snapshot',
+          'act',
+          'read',
+          'grep',
+          'diff',
+          'wait',
+          'tabs',
+        ])
+      : undefined
+  const register: RegisterFn = (name, config, handler) => {
+    if (allowList && !allowList.has(name)) return
+    rawRegister(name, config, handler)
+  }
   const tools = options.tools ?? BROWSER_TOOLS
 
   for (const tool of tools) {

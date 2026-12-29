@@ -579,6 +579,11 @@ export class ChatService {
     }
 
     if (process.env.BROWSEROS_TASK_CONTRACT === '1') {
+      if (request.target?.type && request.target.type !== 'browseros') {
+        throw new Error(
+          `Target type "${request.target.type}" is not allowed when BROWSEROS_TASK_CONTRACT=1`,
+        )
+      }
       if (!process.env.BROWSEROS_SESSION_TOKEN) {
         throw new Error(
           'BROWSEROS_SESSION_TOKEN is required when BROWSEROS_TASK_CONTRACT=1',
