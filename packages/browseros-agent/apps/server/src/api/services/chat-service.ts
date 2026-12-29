@@ -578,6 +578,72 @@ export class ChatService {
       })
     }
 
+    if (process.env.BROWSEROS_TASK_CONTRACT === '1') {
+      if (!process.env.BROWSEROS_SESSION_TOKEN) {
+        throw new Error(
+          'BROWSEROS_SESSION_TOKEN is required when BROWSEROS_TASK_CONTRACT=1',
+        )
+      }
+      const contractStore = this.deps.taskContractStore
+      if (!contractStore) {
+        throw new Error(
+          'TaskContractStore is required when BROWSEROS_TASK_CONTRACT=1',
+        )
+      }
+      const userMsgText = request.message ?? ''
+
+      return new ReadableStream<UIMessageChunk>({
+        async start(controller) {
+          const contract = await contractStore.createPending(
+            userMsgText,
+            request.conversationId,
+          )
+          controller.enqueue({
+            type: 'data-task-contract',
+            data: contract,
+          } as unknown as UIMessageChunk)
+
+          const onAbort = () => {
+            contractStore.reject(contract.contractId, request.conversationId)
+          }
+          abortSignal?.addEventListener('abort', onAbort, { once: true })
+
+          const decision = await contractStore.waitForConfirmation(
+            contract.contractId,
+          )
+          abortSignal?.removeEventListener('abort', onAbort)
+
+          if (decision !== 'confirmed') {
+            controller.close()
+            return
+          }
+
+          try {
+            const agentStream = await createAgentUIStream({
+              agent: session.agent.toolLoopAgent,
+              uiMessages: promptUiMessages,
+              abortSignal,
+              onError: makeStreamOnError('Agent stream failed', agentConfig),
+              onFinish: async ({ messages }: { messages: UIMessage[] }) => {
+                await finalizeTurn(messages)
+              },
+            })
+            const reader = agentStream.getReader()
+            while (true) {
+              const { done, value } = await reader.read()
+              if (done) break
+              controller.enqueue(value)
+            }
+            activeAgent.writeRunReport()
+            controller.close()
+          } catch (err) {
+            activeAgent.writeRunReport()
+            controller.error(err)
+          }
+        },
+      })
+    }
+
     try {
       const stream = await createAgentUIStream({
         agent: session.agent.toolLoopAgent,

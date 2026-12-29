@@ -357,3 +357,33 @@ export function createModelContractExtractor(
     }
   }
 }
+
+export const CONTRACT_MODE_TOOL_ALLOWLIST = new Set([
+  'browser_navigate',
+  'browser_click',
+  'browser_type',
+  'browser_scroll',
+  'browser_snapshot',
+  'browser_back',
+  'browser_forward',
+  'open_tab',
+  'switch_tab',
+  'close_tab',
+])
+
+/**
+ * Filters a ToolSet to only allow-listed tools when BROWSEROS_TASK_CONTRACT=1,
+ * removing `run`, filesystem, shell, and raw CDP tools.
+ */
+export function filterToolsByAllowList<T extends Record<string, unknown>>(
+  tools: T,
+  allowList: ReadonlySet<string> = CONTRACT_MODE_TOOL_ALLOWLIST,
+): Partial<T> {
+  const filtered: Partial<T> = {}
+  for (const [name, tool] of Object.entries(tools)) {
+    if (allowList.has(name)) {
+      ;(filtered as Record<string, unknown>)[name] = tool
+    }
+  }
+  return filtered
+}

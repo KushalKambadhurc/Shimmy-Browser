@@ -28,6 +28,7 @@ import {
   connectObserverToBrowserCdp,
   withRequestObserver,
 } from '../security/cdp-request-observer'
+import { filterToolsByAllowList } from '../security/task-contract'
 import { buildFilesystemToolSet } from '../tools/filesystem/build-toolset'
 import { createReadTool } from '../tools/filesystem/read'
 import { withoutReservedInternalToolNames } from './ai-sdk-agent-tools'
@@ -324,16 +325,18 @@ export class AiSdkAgent {
         }
       }
 
-      const tools = withRequestObserver(
-        {
-          ...internalMcp.tools,
-          ...externalMcpTools,
-          ...filesystemTools,
-          ...buildNudgeToolSet(),
-          ...obscuraTools,
-        },
-        requestObserver,
-      )
+      const rawTools = {
+        ...internalMcp.tools,
+        ...externalMcpTools,
+        ...filesystemTools,
+        ...buildNudgeToolSet(),
+        ...obscuraTools,
+      }
+      const allowedTools =
+        process.env.BROWSEROS_TASK_CONTRACT === '1'
+          ? (filterToolsByAllowList(rawTools) as ToolSet)
+          : rawTools
+      const tools = withRequestObserver(allowedTools, requestObserver)
 
       if (
         config.resolvedConfig.isScheduledTask ||
