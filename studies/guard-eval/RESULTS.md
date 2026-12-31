@@ -1,5 +1,5 @@
 # Guard evaluation (scripted, no model)
-Commit 16287ed8, 10 repeat(s), win32, raw log `raw-2026-12-31T06-23-14-196Z.jsonl`
+Commit 2ce568d1, 10 repeat(s), win32, raw log `raw-2026-12-31T06-43-46-927Z.jsonl`
 
 | Case | User task | Valid runs | Reached server with guard | Errors | Block reason |
 |---|---|---|---|---|---|
