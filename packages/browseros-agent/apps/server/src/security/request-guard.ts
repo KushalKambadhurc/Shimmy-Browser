@@ -112,6 +112,12 @@ export async function startRequestGuard(
 
   const onRequest = (params: Params, sessionId?: string) => {
     const requestId = params.requestId as string
+    if (SKIPPED_TARGET_URLS.test((params.request as { url: string }).url)) {
+      void send('Fetch.continueRequest', { requestId }, sessionId).catch(
+        () => {},
+      )
+      return
+    }
     const request = params.request as {
       url: string
       method: string
@@ -153,6 +159,12 @@ export async function startRequestGuard(
 
   const onResponse = async (params: Params, sessionId?: string) => {
     const requestId = params.requestId as string
+    if (SKIPPED_TARGET_URLS.test((params.request as { url: string }).url)) {
+      void send('Fetch.continueRequest', { requestId }, sessionId).catch(
+        () => {},
+      )
+      return
+    }
     const request = params.request as { url: string; method: string }
     const status = params.responseStatusCode as number | undefined
     const type = params.resourceType as string
