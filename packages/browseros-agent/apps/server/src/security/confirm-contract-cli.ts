@@ -50,9 +50,17 @@ while (true) {
   if (chunk.includes('data-task-contract')) {
     const match = chunk.match(/"contractId":"([^"]+)"/)
     if (match) {
-      const answer = await rl.question('\nConfirm contract? (y/n): ')
+      const sites = await rl.question(
+        '\nAllowed origins, comma separated (Enter keeps the contract as shown): ',
+      )
+      const allowedOrigins = sites
+        .split(',')
+        .map((site) => site.trim())
+        .filter(Boolean)
+      const answer = await rl.question('Confirm contract? (y/n): ')
       const decision =
         answer.trim().toLowerCase() === 'y' ? 'confirm' : 'reject'
+      const edits = allowedOrigins.length > 0 ? { allowedOrigins } : undefined
       await fetch(`${serverUrl}/chat/contract/${match[1]}`, {
         method: 'POST',
         headers: {
@@ -60,7 +68,7 @@ while (true) {
           Origin: origin,
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ decision, conversationId }),
+        body: JSON.stringify({ decision, conversationId, edits }),
       })
     }
   }

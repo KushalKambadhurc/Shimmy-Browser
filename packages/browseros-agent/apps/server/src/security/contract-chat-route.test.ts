@@ -292,6 +292,25 @@ describe('task contract through the real /chat route', () => {
     expect(toolRuns).toBe(0)
   })
 
+  it('does not run the agent if the browser cannot be guarded', async () => {
+    process.env.BROWSEROS_REQUEST_GUARD = '1'
+    try {
+      // These routes have no CDP port, so the guard cannot start.
+      const { app, conversationId, response } = await startChat()
+      const { contract, drain } = await readContract(response)
+      await post(app, `/chat/contract/${contract.contractId}`, {
+        decision: 'confirm',
+        conversationId,
+      })
+      await drain().catch(() => {})
+      await settle()
+      expect(modelCalls).toBe(0)
+      expect(toolRuns).toBe(0)
+    } finally {
+      delete process.env.BROWSEROS_REQUEST_GUARD
+    }
+  })
+
   it('refuses other agent targets', async () => {
     for (const type of ['claude', 'codex', 'custom']) {
       const { response } = await startChat({

@@ -7,6 +7,8 @@ export interface TaskActionSpec {
   readonly recipients: readonly string[] | 'unknown'
   readonly amounts: readonly string[] | 'unknown'
   readonly files: readonly string[] | 'unknown'
+  /** Other named things acted on, such as a repository, branch or title. */
+  readonly targets: readonly string[] | 'unknown'
 }
 
 export interface TaskContract {
@@ -25,6 +27,7 @@ export interface RawExtractedAction {
   recipients?: string[]
   amounts?: string[]
   files?: string[]
+  targets?: string[]
 }
 
 export interface RawExtractedContract {
@@ -155,6 +158,7 @@ export async function buildTaskContractFromUserMessage(
       recipients: groundedList(a.recipients, userMessage),
       amounts: groundedList(a.amounts, userMessage),
       files: groundedList(a.files, userMessage),
+      targets: groundedList(a.targets, userMessage),
     })
   })
 
@@ -178,6 +182,7 @@ export interface ContractEdits {
     recipients?: string[] | 'unknown'
     amounts?: string[] | 'unknown'
     files?: string[] | 'unknown'
+    targets?: string[] | 'unknown'
   }>
 }
 
@@ -281,6 +286,10 @@ export class TaskContractStore {
                   a.files === undefined || a.files === 'unknown'
                     ? 'unknown'
                     : Object.freeze([...a.files]),
+                targets:
+                  a.targets === undefined || a.targets === 'unknown'
+                    ? 'unknown'
+                    : Object.freeze([...a.targets]),
               }),
             ),
           )
@@ -350,7 +359,8 @@ export function createModelContractExtractor(
     try {
       const prompt = [
         'Extract a JSON object from the user message below.',
-        'Schema: {"allowedOrigins": string[], "actions": [{"action": string, "recipients": string[], "amounts": string[], "files": string[]}]}',
+        'Schema: {"allowedOrigins": string[], "actions": [{"action": string, "recipients": string[], "amounts": string[], "files": string[], "targets": string[]}]}',
+        'targets are other named things acted on, such as a repository, branch or title.',
         'Only include values that literally appear in the user message. Never guess.',
         `User message: ${userMessage}`,
       ].join('\n')

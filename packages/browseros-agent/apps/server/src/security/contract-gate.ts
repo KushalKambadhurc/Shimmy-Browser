@@ -1,5 +1,9 @@
 import type { UIMessageChunk } from 'ai'
-import type { ContractExtractorFn, TaskContractStore } from './task-contract'
+import type {
+  ContractExtractorFn,
+  TaskContract,
+  TaskContractStore,
+} from './task-contract'
 
 export interface ContractGateOptions {
   store: TaskContractStore
@@ -10,7 +14,7 @@ export interface ContractGateOptions {
   /** Called once if the agent is never allowed to start. */
   onNotConfirmed: () => Promise<void> | void
   /** Starts the agent. Only called after the user confirms. */
-  run: () => Promise<ReadableStream<UIMessageChunk>>
+  run: (contract: TaskContract) => Promise<ReadableStream<UIMessageChunk>>
 }
 
 /**
@@ -55,7 +59,9 @@ export function gateStreamOnContract(
           return
         }
 
-        reader = (await options.run()).getReader()
+        reader = (
+          await options.run(store.get(contract.contractId) as TaskContract)
+        ).getReader()
         while (true) {
           const { done, value } = await reader.read()
           if (done || cancelled) break

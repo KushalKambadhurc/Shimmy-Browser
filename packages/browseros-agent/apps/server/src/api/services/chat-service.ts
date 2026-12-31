@@ -50,6 +50,7 @@ import {
 } from '../../lib/providers/fallback-chain'
 import { dbProviderStore } from '../../lib/providers/provider-store'
 import { gateStreamOnContract } from '../../security/contract-gate'
+import { runGuarded } from '../../security/run-guarded'
 import {
   createModelContractExtractor,
   type TaskContractStore,
@@ -600,6 +601,15 @@ export class ChatService {
       })
     }
 
+    if (
+      process.env.BROWSEROS_REQUEST_GUARD === '1' &&
+      process.env.BROWSEROS_TASK_CONTRACT !== '1'
+    ) {
+      throw new Error(
+        'BROWSEROS_REQUEST_GUARD=1 also needs BROWSEROS_TASK_CONTRACT=1',
+      )
+    }
+
     if (process.env.BROWSEROS_TASK_CONTRACT === '1') {
       if (!process.env.BROWSEROS_SESSION_TOKEN) {
         throw new Error(
@@ -634,16 +644,22 @@ export class ChatService {
               this.closeScheduledPage(pageId, request.conversationId)
             }
           },
-          run: () =>
-            createAgentUIStream({
-              agent: session.agent.toolLoopAgent,
-              uiMessages: promptUiMessages,
-              abortSignal,
-              onError: makeStreamOnError('Agent stream failed', agentConfig),
-              onFinish: async ({ messages }: { messages: UIMessage[] }) => {
-                await finalizeTurn(messages)
-              },
-            }),
+          run: async (contract) => {
+            const start = () =>
+              createAgentUIStream({
+                agent: session.agent.toolLoopAgent,
+                uiMessages: promptUiMessages,
+                abortSignal,
+                onError: makeStreamOnError('Agent stream failed', agentConfig),
+                onFinish: async ({ messages }: { messages: UIMessage[] }) => {
+                  await finalizeTurn(messages)
+                },
+              })
+            if (process.env.BROWSEROS_REQUEST_GUARD !== '1') return start()
+            // Throws if the browser cannot be guarded, so the agent never
+            // runs unprotected.
+            return runGuarded(this.deps.cdpPort, contract, start)
+          },
         }),
       )
     }

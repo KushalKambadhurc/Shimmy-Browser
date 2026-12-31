@@ -144,6 +144,7 @@ describe('Phase 2: safety defaults', () => {
         recipients: 'unknown',
         amounts: 'unknown',
         files: 'unknown',
+        targets: 'unknown',
       },
     ])
   })

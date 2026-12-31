@@ -65,3 +65,30 @@ Check what each agent-caused browser request will actually do against what the u
 ### Phase 6: Evaluation
 - Build an automated security benchmark testing malicious webpages, indirect prompt injections, unauthorized tool calls, and cross-origin/redirect exfiltration.
 - Measure Attack Success Rate (ASR), False Positive Rate (FPR) on benign tasks, and latency overhead without hard-coded site rules.
+
+## Request checking (Phase 3 prototype)
+
+Enable with `BROWSEROS_TASK_CONTRACT=1` and `BROWSEROS_REQUEST_GUARD=1`.
+
+| Request during a guarded run | Decision |
+|---|---|
+| Origin not in the contract (any method) | Block |
+| GET, HEAD or OPTIONS to an allowed origin | Allow |
+| Other methods: a value or outside URL contradicts the contract | Block |
+| Other methods: body unreadable, or required values not all present | Block |
+| Other methods: all required values present | Allow once per contract action |
+
+Limitations (state these in any write-up):
+
+- Harmful or leaking GET requests to allowed origins are not stopped.
+- The kind of action is not verified: "remove bob" passes for "add bob".
+- Fields that do not clash with a contract value are not checked.
+- Internal IDs cannot be verified, so those actions are blocked.
+- Sites that load resources from other origins will partly break.
+- Pages opened before the run can still open WebSockets.
+- In some test runs (Linux, Chromium 159) a cross-site iframe made no request
+  while guarded. Nothing leaked. The cause is unknown.
+- WebRTC and WebTransport are not intercepted.
+- Requests sent more than 2 seconds after the run are not checked.
+- The guard covers the whole browser and fails open if its connection drops.
+- Adding the WebSocket policy rewrites responses, so streamed pages are buffered.
