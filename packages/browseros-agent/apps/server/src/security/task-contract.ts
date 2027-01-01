@@ -360,7 +360,11 @@ export function createModelContractExtractor(
       const prompt = [
         'Extract a JSON object from the user message below.',
         'Schema: {"allowedOrigins": string[], "actions": [{"action": string, "recipients": string[], "amounts": string[], "files": string[], "targets": string[]}]}',
-        'targets are other named things acted on, such as a repository, branch or title.',
+        'These values are later searched for in the web request that performs the task, so list only data such a request would carry.',
+        'recipients: who receives something or gets access. amounts: numbers of money or items. files: exact file names.',
+        'targets: names, identifiers or new values acted on or entered.',
+        'Give the bare value without the word describing its kind: for "the project Orion" write "Orion", for "ticket 77" write "77".',
+        'Never list names of pages, buttons, fields, menus or apps, or vague references such as "my manager" or "the newest document". Leave the list empty instead.',
         'Only include values that literally appear in the user message. Never guess.',
         `User message: ${userMessage}`,
       ].join('\n')
