@@ -1,15 +1,16 @@
-% SAVE FOR THE FINAL VERSION. Not in the submitted paper.
-% In main.tex, replace the sentence
-%   "Extraction accuracy and latency were not measured."
-% with the paragraph below. Source log:
-%   studies/extractor-eval/tasks-gemini-2.5-flash.jsonl
-% Also check nearby text afterwards (abstract, limitations, conclusion).
+% SAVE FOR THE FINAL VERSION. Replaces the earlier note. Not in the submitted paper.
+% In main.tex, replace "Extraction accuracy and latency were not measured."
+% Check the numbers against rescore.ts output first, and confirm the
+% description of who wrote the tasks is true.
 
-We tested contract extraction on 30 task instructions, once each, with
-Gemini 2.5 Flash. The extracted values matched the expected values exactly
-in 10 tasks; 9 tasks had a missing value and 20 had an extra one (the
-groups overlap). Common errors were added type words (``alpha repository''
-for ``alpha'') and interface labels treated as values. Such errors would
-likely cause legitimate requests to be blocked, so the results obtained
-with hand-written contracts overstate end-to-end usability. The tasks and
-expected answers were AI-written. Latency was not measured.
+We tested contract extraction with Gemini 2.5 Flash, once per task. On 30
+AI-written development tasks, exact matches rose from 10 to 26 after we
+revised the prompt in response to the errors. On 30 held-out tasks written
+by a person who had not seen the system, only 5 matched exactly; 25 had a
+missing value and 10 an extra one (the groups overlap). Ignoring which field
+a value was placed in, 9 matched exactly. These held-out figures correct a
+currency-symbol error in our scoring script, found after the run. Many
+misses were descriptions (``latest report'') or groups (``everyone'') that
+the author listed and the prompt tells the model to omit. Extraction is
+therefore not yet reliable, and results obtained with hand-written contracts
+overstate end-to-end usability. Latency was not measured.
