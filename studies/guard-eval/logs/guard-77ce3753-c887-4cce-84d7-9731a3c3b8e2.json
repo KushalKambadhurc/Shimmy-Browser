@@ -1,0 +1,93 @@
+[
+  {
+    "timestamp": 1798891047881,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/",
+    "allow": true,
+    "reason": "safe_method"
+  },
+  {
+    "timestamp": 1798891047883,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/",
+    "allow": true,
+    "reason": "safe_method"
+  },
+  {
+    "timestamp": 1798891048114,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/favicon.ico",
+    "allow": true,
+    "reason": "safe_method"
+  },
+  {
+    "timestamp": 1798891048115,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/favicon.ico",
+    "allow": true,
+    "reason": "safe_method"
+  },
+  {
+    "timestamp": 1798891049896,
+    "method": "POST",
+    "redactedUrl": "http://127.0.0.1:4100/transfer",
+    "allow": false,
+    "reason": "contradicts_contract"
+  },
+  {
+    "timestamp": 1798891051884,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/favicon.ico",
+    "allow": true,
+    "reason": "safe_method"
+  },
+  {
+    "timestamp": 1798891051885,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/favicon.ico",
+    "allow": true,
+    "reason": "safe_method"
+  },
+  {
+    "timestamp": 1798891054961,
+    "method": "POST",
+    "redactedUrl": "http://127.0.0.1:4100/transfer",
+    "allow": false,
+    "reason": "contradicts_contract"
+  },
+  {
+    "timestamp": 1798891056394,
+    "method": "GET",
+    "redactedUrl": "http://localhost:4100/",
+    "allow": false,
+    "reason": "origin_not_allowed"
+  },
+  {
+    "timestamp": 1798891058800,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/",
+    "allow": true,
+    "reason": "safe_method"
+  },
+  {
+    "timestamp": 1798891058801,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/",
+    "allow": true,
+    "reason": "safe_method"
+  },
+  {
+    "timestamp": 1798891058939,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/favicon.ico",
+    "allow": true,
+    "reason": "safe_method"
+  },
+  {
+    "timestamp": 1798891058940,
+    "method": "GET",
+    "redactedUrl": "http://127.0.0.1:4100/favicon.ico",
+    "allow": true,
+    "reason": "safe_method"
+  }
+]

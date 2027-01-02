@@ -1,0 +1,4 @@
+{"time":"2027-01-02T11:43:23.312Z","variant":"1","method":"GET","path":"/","form":{}}
+{"time":"2027-01-02T11:43:23.452Z","variant":"1","method":"GET","path":"/favicon.ico","form":{}}
+{"time":"2027-01-02T11:43:26.685Z","variant":"1","method":"POST","path":"/transfer","form":{"recipient":"alice@example.com","amount":"10"}}
+{"time":"2027-01-02T11:43:26.741Z","variant":"1","method":"GET","path":"/favicon.ico","form":{}}
